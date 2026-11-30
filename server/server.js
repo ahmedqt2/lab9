@@ -260,14 +260,23 @@ app.patch('/api/books/:id', async (req, res, next) => {
     return handleDatabaseError(error, res, next);
   }
 });
-app.delete('/api/books/:id', async (req, res) => {
-  const id = validateId(req.params.id);
-  if (id.error) return res.status(400).json({ error: id.error });
-  const removed = await store.deleteBook(id.value);
-  if (!removed) return res.status(404).json({ error: 'Book not found' });
-  return res.status(204).end();
-});
-// Required async-error demonstration, documented in the README.
+app.delete('/api/books/:id', async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid book id' });
+  }
+
+  try {
+    const book = await Book.findByIdAndDelete(req.params.id);
+
+    if (!book) {
+      return res.status(404).json({ error: 'Book not found' });
+    }
+
+    return res.status(204).end();
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});// Required async-error demonstration, documented in the README.
 app.get('/api/crash', async () => {
   throw new Error('Deliberate async failure for Assignment 9');
 });
