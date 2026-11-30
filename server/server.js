@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import * as store from './booksStore.js';
 import { Author } from './models/Author.js';
 import { Book } from './models/Book.js';
+import { handleDatabaseError } from './dbErrors.js';
 import { validateId, validateQuery, selectBooks } from './validate.js';
 
 export const app = express();
@@ -13,6 +14,32 @@ app.use((req, res, next) => {
 });
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
 app.use(express.json());
+app.get('/api/authors', async (req, res, next) => {
+  try {
+    const authors = await Author.find().sort({ name: 1 });
+    return res.json(authors);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
+
+app.get('/api/authors/:id', async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid author id' });
+  }
+
+  try {
+    const author = await Author.findById(req.params.id);
+
+    if (!author) {
+      return res.status(404).json({ error: 'Author not found' });
+    }
+
+    return res.json(author);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
 
 app.get('/api/books', async (req, res) => {
   const query = validateQuery(req.originalUrl);
