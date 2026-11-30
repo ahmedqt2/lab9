@@ -66,17 +66,39 @@ app.patch('/api/authors/:id', async (req, res, next) => {
     if (!author) {
       return res.status(404).json({ error: 'Author not found' });
     }
-
     if (req.body?.name !== undefined) {
       author.name = req.body.name;
     }
-
     if (req.body?.born !== undefined) {
       author.born = req.body.born;
     }
-
     await author.save();
     return res.json(author);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
+app.delete('/api/authors/:id', async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid author id' });
+  }
+
+  try {
+    const author = await Author.findById(req.params.id);
+
+    if (!author) {
+      return res.status(404).json({ error: 'Author not found' });
+    }
+    const hasBooks = await Book.exists({ author: author._id });
+
+    if (hasBooks) {
+      return res.status(409).json({
+        error: 'Cannot delete an author who still has books'
+      });
+    }
+
+    await author.deleteOne();
+    return res.status(204).end();
   } catch (error) {
     return handleDatabaseError(error, res, next);
   }
