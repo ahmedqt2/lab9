@@ -55,7 +55,32 @@ app.post('/api/authors', async (req, res, next) => {
     return handleDatabaseError(error, res, next);
   }
 });
+app.patch('/api/authors/:id', async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid author id' });
+  }
 
+  try {
+    const author = await Author.findById(req.params.id);
+
+    if (!author) {
+      return res.status(404).json({ error: 'Author not found' });
+    }
+
+    if (req.body?.name !== undefined) {
+      author.name = req.body.name;
+    }
+
+    if (req.body?.born !== undefined) {
+      author.born = req.body.born;
+    }
+
+    await author.save();
+    return res.json(author);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
 app.get('/api/books', async (req, res) => {
   const query = validateQuery(req.originalUrl);
   if (query.error) return res.status(400).json({ error: query.error });
