@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import mongoose from 'mongoose';
 import * as store from './booksStore.js';
 import { validateId, validateQuery, selectBooks } from './validate.js';
 
@@ -83,6 +84,20 @@ app.use((error, req, res, next) => {
 });
 
 const port = process.env.PORT || 3000;
+
+try {
+  await mongoose.connect(
+    process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist',
+    { serverSelectionTimeoutMS: 5000 }
+  );
+  console.log('Connected to MongoDB');
+} catch (error) {
+  console.error('MongoDB connection failed:', error.message);
+  process.exit(1);
+}
+
 export const server = app.listen(port, () => {
-  console.log(`Reading List API listening on http://localhost:${server.address().port}`);
+  console.log(
+    `Reading List API listening on http://localhost:${server.address().port}`
+  );
 });
