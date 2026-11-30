@@ -110,14 +110,24 @@ app.get('/api/books', async (req, res) => {
   return res.json(selectBooks(books, query.value));
 });
 
-app.get('/api/books/:id', async (req, res) => {
-  const id = validateId(req.params.id);
-  if (id.error) return res.status(400).json({ error: id.error });
-  const book = await store.getBook(id.value);
-  if (!book) return res.status(404).json({ error: 'Book not found' });
-  return res.json(book);
-});
+app.get('/api/books/:id', async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid book id' });
+  }
 
+  try {
+    const book = await Book.findById(req.params.id)
+      .populate('author', 'name');
+
+    if (!book) {
+      return res.status(404).json({ error: 'Book not found' });
+    }
+
+    return res.json(book);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
 app.get('/api/stats', async (req, res) => {
   return res.json(await store.getStats());
 });
