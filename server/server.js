@@ -174,14 +174,50 @@ app.put('/api/books/:id', async (req, res) => {
   return res.json(result.value);
 });
 
-app.patch('/api/books/:id', async (req, res) => {
-  const id = validateId(req.params.id);
-  if (id.error) return res.status(400).json({ error: id.error });
-  const result = await store.updateBook(id.value, req.body, true);
-  if (result.error) return res.status(result.status).json({ error: result.error });
-  return res.json(result.value);
-});
+app.patch('/api/books/:id', async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid book id' });
+  }
 
+  const body = req.body || {};
+
+  try {
+    const book = await Book.findById(req.params.id);
+
+    if (!book) {
+      return res.status(404).json({ error: 'Book not found' });
+    }
+
+    if (body.author !== undefined) {
+      if (!mongoose.isObjectIdOrHexString(body.author)) {
+        return res.status(400).json({ error: 'Invalid author id' });
+      }
+
+      const authorExists = await Author.exists({ _id: body.author });
+
+      if (!authorExists) {
+        return res.status(400).json({ error: 'Author does not exist' });
+      }
+    }
+
+    const fields = [
+      'title', 'author', 'year', 'genre', 'read', 'rating', 'tags'
+    ];
+
+    for (const field of fields) {
+      if (body[field] !== undefined) {
+        book[field] = body[field];
+      }
+    }
+
+    await book.save();
+    await book.populate('author', 'name');
+
+    return res.json(book);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
 app.delete('/api/books/:id', async (req, res) => {
   const id = validateId(req.params.id);
   if (id.error) return res.status(400).json({ error: id.error });
@@ -189,7 +225,6 @@ app.delete('/api/books/:id', async (req, res) => {
   if (!removed) return res.status(404).json({ error: 'Book not found' });
   return res.status(204).end();
 });
-
 // Required async-error demonstration, documented in the README.
 app.get('/api/crash', async () => {
   throw new Error('Deliberate async failure for Assignment 9');
