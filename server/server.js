@@ -2,6 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import * as store from './booksStore.js';
+import { Author } from './models/Author.js';
+import { Book } from './models/Book.js';
 import { validateId, validateQuery, selectBooks } from './validate.js';
 
 export const app = express();
@@ -90,12 +92,15 @@ try {
     process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist',
     { serverSelectionTimeoutMS: 5000 }
   );
+
+  await Author.init();
+  await Book.init();
+
   console.log('Connected to MongoDB');
 } catch (error) {
-  console.error('MongoDB connection failed:', error.message);
+  console.error('Database initialization failed:', error.message);
   process.exit(1);
 }
-
 export const server = app.listen(port, () => {
   console.log(
     `Reading List API listening on http://localhost:${server.address().port}`
