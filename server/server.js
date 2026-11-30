@@ -122,12 +122,40 @@ app.get('/api/stats', async (req, res) => {
   return res.json(await store.getStats());
 });
 
-app.post('/api/books', async (req, res) => {
-  const result = await store.createBook(req.body);
-  if (result.error) return res.status(result.status).json({ error: result.error });
-  return res.status(201).location(`/api/books/${result.value.id}`).json(result.value);
-});
+app.post('/api/books', async (req, res, next) => {
+  const body = req.body || {};
 
+  if (!mongoose.isObjectIdOrHexString(body.author)) {
+    return res.status(400).json({ error: 'Invalid author id' });
+  }
+
+  try {
+    const authorExists = await Author.exists({ _id: body.author });
+
+    if (!authorExists) {
+      return res.status(400).json({ error: 'Author does not exist' });
+    }
+
+    const book = await Book.create({
+      title: body.title,
+      author: body.author,
+      year: body.year,
+      genre: body.genre,
+      read: body.read,
+      rating: body.rating,
+      tags: body.tags
+    });
+
+    await book.populate('author', 'name');
+
+    return res
+      .status(201)
+      .location(`/api/books/${book.id}`)
+      .json(book);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
 app.put('/api/books/:id', async (req, res) => {
   const id = validateId(req.params.id);
   if (id.error) return res.status(400).json({ error: id.error });
