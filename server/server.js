@@ -27,7 +27,6 @@ app.get('/api/authors/:id', async (req, res, next) => {
   if (!mongoose.isObjectIdOrHexString(req.params.id)) {
     return res.status(400).json({ error: 'Invalid author id' });
   }
-
   try {
     const author = await Author.findById(req.params.id);
 
@@ -36,6 +35,22 @@ app.get('/api/authors/:id', async (req, res, next) => {
     }
 
     return res.json(author);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
+
+app.post('/api/authors', async (req, res, next) => {
+  try {
+    const author = await Author.create({
+      name: req.body?.name,
+      born: req.body?.born
+    });
+
+    return res
+      .status(201)
+      .location(`/api/authors/${author.id}`)
+      .json(author);
   } catch (error) {
     return handleDatabaseError(error, res, next);
   }
