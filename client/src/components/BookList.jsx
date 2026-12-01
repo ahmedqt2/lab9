@@ -8,7 +8,7 @@ export default function BookList({ books, loading, error, busy, onRetry, onEdit,
         <article key={book.id} className={`book-card ${book.read ? 'is-read' : ''}`}>
           <div className="book-topline"><span className="genre-tag">{book.genre}</span><span className="book-year">{book.year}</span></div>
           <h3>{book.title}</h3>
-          <p className="book-author">{book.author}</p>
+          <p className="book-author">{book.author?.name || "Unknown author"}</p>
           <div className="book-controls">
             <button className={`status-button ${book.read ? 'read' : ''}`} disabled={busy} onClick={() => onToggle(book)}
               aria-label={`${book.read ? 'Mark unread' : 'Mark read'}: ${book.title}`}>{book.read ? 'Read' : 'To read'}</button>
