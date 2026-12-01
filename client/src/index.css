@@ -28,3 +28,19 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .success { color: #176337; }
 .list-message { padding: 1rem 0; }
 @media (max-width: 700px) { body { margin: 1rem; } .content-grid { grid-template-columns: 1fr; } }
+
+.sidebar { display: grid; gap: 1rem; min-width: 0; }
+.shelf { min-width: 0; }
+.filters > label { min-width: 110px; }
+.search-field { flex: 1 1 180px; }
+.book-tags { display: flex; flex-wrap: wrap; gap: .4rem; padding: 0; list-style: none; }
+.book-tags li { background: #eee; padding: .15rem .5rem; overflow-wrap: anywhere; }
+.author-list { padding: 0; list-style: none; margin-bottom: 0; }
+.author-list li { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding-top: .75rem; }
+.author-list span { min-width: 0; overflow-wrap: anywhere; }
+.pagination { display: flex; align-items: center; justify-content: center; gap: 1rem; margin: 1rem 0; }
+.book-count { color: #555; }
+.action-message { overflow-wrap: anywhere; }
+.action-message p { margin-bottom: .3rem; }
+.form-actions { flex-wrap: wrap; }
+.form-panel small { display: block; color: #555; }

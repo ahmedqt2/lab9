@@ -1,51 +1,98 @@
 import { useEffect, useState } from 'react';
-import * as api from './api/books.js';
+import * as booksApi from './api/books.js';
+import * as authorsApi from './api/authors.js';
 import Filters from './components/Filters.jsx';
 import Stats from './components/Stats.jsx';
 import BookForm from './components/BookForm.jsx';
 import BookList from './components/BookList.jsx';
+import AuthorManager from './components/AuthorManager.jsx';
+import ErrorMessage from './components/ErrorMessage.jsx';
+
+const PAGE_SIZE = 10;
 
 export default function App() {
-  const [filters, setFilters] = useState({ q: '', genre: '', read: '', sort: '', order: 'asc' });
-  const [books, setBooks] = useState([]);
-  const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [statsLoading, setStatsLoading] = useState(true);
-  const [listError, setListError] = useState('');
-  const [statsError, setStatsError] = useState('');
-  const [actionError, setActionError] = useState('');
+  const [filters, setFilters] = useState({
+    q: '', genre: '', read: '', author: '', sort: 'createdAt', order: 'asc',
+  });
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [listState, setListState] = useState({ key: '', data: null, error: null });
+  const [statsState, setStatsState] = useState({ revision: -1, data: null, error: null });
+  const [authorsState, setAuthorsState] = useState({ revision: -1, data: [], error: null });
+  const [actionError, setActionError] = useState(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(null);
   const [formKey, setFormKey] = useState(0);
-  const [revision, setRevision] = useState(0);
+  const listKey = JSON.stringify({ filters, page, revision });
+  const loading = listState.key !== listKey;
+  const books = listState.data?.books || [];
+  const total = listState.data?.total || 0;
+  const authors = authorsState.data;
+  const authorsLoading = authorsState.revision !== revision;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setListError('');
-    api.listBooks(filters, controller.signal)
-      .then((data) => { if (!controller.signal.aborted) setBooks(data); })
-      .catch((error) => { if (!controller.signal.aborted) setListError(error.message); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    booksApi.listBooks({ ...filters, page, limit: PAGE_SIZE }, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+        if (page > lastPage) {
+          setPage(lastPage);
+          return;
+        }
+        setListState({ key: listKey, data, error: null });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setListState({ key: listKey, data: null, error });
+        }
+      });
     return () => controller.abort();
-  }, [filters, revision]);
+  }, [filters, page, revision, listKey]);
 
   useEffect(() => {
     const controller = new AbortController();
-    setStatsLoading(true);
-    setStatsError('');
-    api.getStats(controller.signal)
-      .then((data) => { if (!controller.signal.aborted) setStats(data); })
-      .catch((error) => { if (!controller.signal.aborted) setStatsError(error.message); })
-      .finally(() => { if (!controller.signal.aborted) setStatsLoading(false); });
+    booksApi.getStats(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setStatsState({ revision, data, error: null });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setStatsState((previous) => ({ ...previous, revision, error }));
+        }
+      });
     return () => controller.abort();
   }, [revision]);
 
-  const refresh = () => setRevision((value) => value + 1);
+  useEffect(() => {
+    const controller = new AbortController();
+    authorsApi.listAuthors(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setAuthorsState({ revision, data, error: null });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setAuthorsState((previous) => ({ ...previous, revision, error }));
+        }
+      });
+    return () => controller.abort();
+  }, [revision]);
+
+  function refresh() {
+    setRevision((value) => value + 1);
+  }
+
+  function changeFilters(next) {
+    setFilters(next);
+    setPage(1);
+  }
+
   async function mutate(action, message) {
+    if (busy) return false;
     setBusy(true);
-    setActionError('');
+    setActionError(null);
     setNotice('');
     try {
       await action();
@@ -53,41 +100,86 @@ export default function App() {
       refresh();
       return true;
     } catch (error) {
-      setActionError(error.message);
+      setActionError(error);
       return false;
     } finally {
       setBusy(false);
     }
   }
 
+  function resetForm() {
+    setEditing(null);
+    setFormKey((value) => value + 1);
+  }
+
   async function save(body) {
-    const ok = await mutate(() => editing ? api.replaceBook(editing.id, body) : api.addBook(body),
-      editing ? 'Book updated.' : 'Book added to your shelf.');
-    if (ok) { setEditing(null); setFormKey((value) => value + 1); }
+    const ok = await mutate(
+      () => editing ? booksApi.replaceBook(editing.id, body) : booksApi.addBook(body),
+      editing ? 'Book updated.' : 'Book added to your shelf.',
+    );
+    if (ok) resetForm();
   }
 
   async function deleteBook(book) {
-    const ok = await mutate(() => api.removeBook(book.id), `Deleted ${book.title}.`);
-    if (ok && editing?.id === book.id) { setEditing(null); setFormKey((value) => value + 1); }
+    const ok = await mutate(() => booksApi.removeBook(book.id), 'Deleted ' + book.title + '.');
+    if (ok && editing?.id === book.id) resetForm();
+  }
+
+  async function deleteAuthor(author) {
+    const ok = await mutate(() => authorsApi.removeAuthor(author.id), 'Deleted author ' + author.name + '.');
+    if (ok) {
+      setFilters((previous) => previous.author === author.id
+        ? { ...previous, author: '' } : previous);
+      setPage(1);
+    }
   }
 
   return (
     <main className="app-shell">
       <h1>Reading List</h1>
-      <Stats stats={stats} loading={statsLoading} error={statsError} onRetry={refresh} />
+      <Stats stats={statsState.data} loading={statsState.revision !== revision}
+        error={statsState.revision === revision ? statsState.error : null} onRetry={refresh} />
+      <ErrorMessage error={actionError} />
+      {notice && <p className="success action-message" role="status">{notice}</p>}
       <div className="content-grid">
         <section className="shelf" aria-labelledby="shelf-heading">
           <h2 id="shelf-heading">Books</h2>
-          <Filters filters={filters} onChange={setFilters} />
-          {actionError && <p className="error action-message" role="alert">{actionError}</p>}
-          {notice && <p className="success action-message" role="status">{notice}</p>}
-          <BookList books={books} loading={loading} error={listError} busy={busy} onRetry={refresh}
-            onEdit={(book) => { setEditing(book); setFormKey((value) => value + 1); setActionError(''); setNotice(''); }}
-            onToggle={(book) => mutate(() => api.patchBook(book.id, { read: !book.read, ...(book.read ? { rating: null } : {}) }), 'Reading status updated.')}
-            onRate={(book, rating) => mutate(() => api.patchBook(book.id, { rating }), 'Rating updated.')}
+          <Filters filters={filters} authors={authors} disabled={busy} onChange={changeFilters} />
+          <p className="book-count">{total} matching books</p>
+          <BookList books={books} loading={loading}
+            error={listState.key === listKey ? listState.error : null}
+            busy={busy} onRetry={refresh}
+            onEdit={(book) => {
+              setEditing(book);
+              setFormKey((value) => value + 1);
+              setActionError(null);
+              setNotice('');
+            }}
+            onToggle={(book) => mutate(() => booksApi.patchBook(book.id, {
+              read: !book.read, ...(book.read ? { rating: null } : {}),
+            }), 'Reading status updated.')}
+            onRate={(book, rating) => mutate(
+              () => booksApi.patchBook(book.id, { rating }), 'Rating updated.',
+            )}
             onDelete={deleteBook} />
+          <nav className="pagination" aria-label="Book pages">
+            <button type="button" disabled={loading || busy || page <= 1}
+              onClick={() => setPage((value) => value - 1)}>Previous</button>
+            <span aria-live="polite">Page {page} of {pages}</span>
+            <button type="button" disabled={loading || busy || page >= pages}
+              onClick={() => setPage((value) => value + 1)}>Next</button>
+          </nav>
         </section>
-        <BookForm key={formKey} book={editing} busy={busy} onSave={save} onCancel={() => { setEditing(null); setFormKey((value) => value + 1); }} />
+        <aside className="sidebar">
+          <BookForm key={formKey} book={editing} authors={authors}
+            authorsLoading={authorsLoading} busy={busy} onSave={save} onCancel={resetForm} />
+          <AuthorManager authors={authors} loading={authorsLoading}
+            error={authorsState.revision === revision ? authorsState.error : null}
+            busy={busy} onAdd={(body) => mutate(
+              () => authorsApi.addAuthor(body), 'Author added.',
+            )}
+            onDelete={deleteAuthor} onRetry={refresh} />
+        </aside>
       </div>
     </main>
   );

@@ -6,17 +6,9 @@ This continues Assignment 9 in the same Git repository. Books and authors are no
 
 The backend has author and book routes, schema validation, case-insensitive book uniqueness, author references, filtering, sorting, pagination, database statistics, and a repeatable seed script. The backend evidence and experiments below were recorded against the current server and models using isolated test data.
 
-The following assignment work is still unfinished:
+The React client uses function components and hooks, populated author names and string IDs, separate books and authors API modules, and a shared Fetch helper. It includes author selection and management, author filtering, editable tags, validation details, and server pagination using X-Total-Count. Mutations wait for the server response, controls are disabled while saving, and read requests are cancelled when their effect is replaced or unmounted.
 
-- Update the React client for populated authors and string IDs.
-- Split its API module into books and authors modules sharing a request helper.
-- Add author selection, creation, deletion, and author filtering.
-- Show and edit tags, add page controls, and display validation details.
-- Verify loading, error and empty states, disabled submissions, stale-request cancellation, statistics refresh, and moving back after deleting the last book on a page.
-- Delete the unused `server/booksStore.js` and `server/validate.js` files in a dedicated commit.
-- Review the reasoning notes below and express the answers in your own words before submission.
-
-This README records the backend work; it does not claim that the updated React client is complete.
+The obsolete in-memory store and validators were removed in their own cleanup commit. Backend evidence and browser verification are recorded below. Review the reasoning explanations and express them in your own words before submission.
 
 ## Run the project
 
@@ -49,7 +41,7 @@ Copy-Item .env.example .env
 npm.cmd run dev
 ~~~
 
-The existing Vite client opens at [http://localhost:5173](http://localhost:5173); its Assignment 10 changes remain pending as listed above. Keep the server terminal running while testing the API in another terminal. Stop a running process with Ctrl+C.
+The Vite React client opens at [http://localhost:5173](http://localhost:5173). Keep both development terminals running while using the app. Stop a running process with Ctrl+C. If the page shows Failed to fetch, check that MongoDB is running and the API terminal shows that it is listening on port 3000, then use Try again.
 
 The server scripts are:
 
@@ -84,10 +76,32 @@ The root Compose file uses `mongo:8`, publishes `127.0.0.1:27017:27017`, and mou
 - `server/dbErrors.js`: database error translation.
 - `server/seed.js`: repeatable seed script.
 - `server/.env.example` and `client/.env.example`: configuration examples.
-- `client/src/`: existing React client; required Assignment 10 changes are pending.
+- `client/src/App.jsx`: hooks, request cancellation, confirmed mutations, filters and pagination.
+- `client/src/api/books.js` and `client/src/api/authors.js`: book and author API operations.
+- `client/src/api/request.js`: shared Fetch helper, JSON errors and validation details.
+- `client/src/components/`: book forms and cards, filters, author management, statistics and error messages.
 - `README.md`: setup, backend evidence, reasoning notes and research.
 
-The unused booksStore.js and validate.js files remain on disk and are pending removal. The current server no longer imports them.
+The server no longer contains or imports booksStore.js or validate.js.
+
+## React verification
+
+On December 1, 2026, `npm.cmd run lint` and `npm.cmd run build` both passed in the client folder. The production build transformed 26 modules successfully.
+
+The following checks were performed through the running browser with temporary records:
+
+- Retried after the API was started: the original 8 books, 4 authors and statistics loaded.
+- Added an author, then submitted a book with six tags: the page showed Validation failed and the detail A book can have at most 5 tags, while retaining the entered form values.
+- Saved the book with React and Test tags: the author name appeared and the tags were returned as react and test.
+- Tried deleting that referenced author: the page displayed Cannot delete an author who still has books and retained the author.
+- Opened the book editor: its author and tags were prefilled. Changed the title, year, tags, read state and rating, then saved successfully.
+- Marked the test book unread: the rating became empty and its rating control was disabled.
+- Filtered by the test author: one matching book appeared. Searched for a nonexistent title: zero matches and the empty state appeared.
+- Created enough temporary books for 11 total: Next opened page 2 of 2 with one book and Next disabled. Deleting that book returned to page 1 of 1 with 10 books.
+- Deleted the remaining temporary books and author: the author filter reset to All authors and the original dataset was restored.
+- Reloaded: 8 total, 2 read, 6 unread, average 4.5; the browser console had no errors.
+
+The effect cleanup and abort guards were also inspected to ensure obsolete requests cannot replace newer results. Fetch calls are confined to the shared API helper.
 
 ## Data and API
 
@@ -730,7 +744,7 @@ mongo-1  | {"t":{"$date":"2026-11-30T20:55:51.485+00:00"},"s":"I",  "c":"NETWORK
 mongo-1  | {"t":{"$date":"2026-11-30T20:55:51.485+00:00"},"s":"I",  "c":"NETWORK",  "id":22944,   "ctx":"conn7","msg":"Connection ended","attr":{"remote":"127.0.0.1:48140","isLoadBalanced":false,"isProxyUnixSock":false,"isPriority":false,"uuid":{"uuid":{"$uuid":"1e9a11f9-d3a8-46c9-aa65-d4710662fa40"}},"connectionId":7,"local":"127.0.0.1:27017","connectionCount":0}}
 ~~~
 
-## Git workflow and remaining checks
+## Git workflow
 
 Continue in the existing Lab 9 repository. The assignment9-final tag marks the end of Assignment 9.
 
@@ -742,7 +756,7 @@ git ls-files server/.env client/.env
 
 The first command must show at least 15 commits, the log must show meaningful progress over time, and the last command should print nothing. The assignment makes both the commit count and visible progress mandatory; verify both before submission.
 
-Remove the unused booksStore.js and validate.js files in a dedicated commit, finish the client changes listed at the top, and record the final browser checks. The reasoning explanations must be in your own words.
+Commit 1455a81 removes the unused booksStore.js and validate.js files as a dedicated cleanup. The React checks are recorded above. The reasoning explanations must be in your own words.
 
 ---
 
