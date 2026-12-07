@@ -3,12 +3,12 @@
   "version": "1.0.0",
   "description": "Assignment 9 in-memory Reading List REST API",
   "main": "server.js",
-  "scripts": {
-    "start": "node --env-file=.env server.js",
-    "dev": "node --env-file=.env --watch server.js",
-    "seed": "node --env-file=.env seed.js"
-  },
-  "keywords": [],
+"scripts": {
+  "start": "node --env-file=.env server.js",
+  "dev": "node --env-file=.env --watch server.js",
+  "seed": "node --env-file=.env seed.js",
+  "seed-admin": "node --env-file=.env seed-admin.js"
+},  "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
