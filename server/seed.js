@@ -1,18 +1,48 @@
 import mongoose from 'mongoose';
+import bcrypt from 'bcrypt';
 import { Author } from './models/Author.js';
 import { Book } from './models/Book.js';
+import { User } from './models/User.js';
+import { passwordError } from './passwords.js';
+import { seedAdministrator } from './seed-admin.js';
 
 try {
+  const invalid = passwordError(process.env.SEED_PASSWORD);
+
+  if (invalid) {
+    throw new Error('SEED_PASSWORD: ' + invalid);
+  }
+
   await mongoose.connect(
-    process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist',
+    process.env.MONGODB_URI ||
+      'mongodb://127.0.0.1:27017/readinglist',
     { serverSelectionTimeoutMS: 5000 }
   );
 
   await Author.init();
   await Book.init();
+  await User.init();
 
   await Book.deleteMany({});
   await Author.deleteMany({});
+  await User.deleteMany({});
+
+  await Book.syncIndexes();
+
+  const passwordHash = await bcrypt.hash(
+    process.env.SEED_PASSWORD,
+    12
+  );
+
+  const users = await User.create([
+    { email: 'alice@example.com', passwordHash },
+    { email: 'bob@example.com', passwordHash }
+  ]);
+
+  await seedAdministrator(
+    'admin@example.com',
+    process.env.SEED_PASSWORD
+  );
 
   const authors = await Author.create([
     { name: 'Jane Austen', born: 1775 },
@@ -23,7 +53,7 @@ try {
 
   const [austen, orwell, hawking, tolkien] = authors;
 
-  const books = await Book.create([
+  const sampleBooks = [
     {
       title: 'Pride and Prejudice',
       author: austen._id,
@@ -79,9 +109,18 @@ try {
       year: 1954,
       genre: 'fantasy'
     }
-  ]);
+  ];
 
-  console.log(`Seeded ${authors.length} authors and ${books.length} books`);
+  const books = await Book.create(
+    sampleBooks.map((book, index) => ({
+      ...book,
+      owner: users[index < 5 ? 0 : 1]._id
+    }))
+  );
+
+  console.log(
+    `Seeded 2 users, 1 administrator, ${authors.length} authors and ${books.length} books`
+  );
 } catch (error) {
   console.error('Seeding failed:', error.message);
   process.exitCode = 1;
