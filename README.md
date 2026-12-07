@@ -1,1048 +1,1401 @@
-# Assignment 10 - Reading List
+# Assignment 11 - Reading List
 
-This continues Assignment 9 in the same Git repository. Books and authors are now stored in MongoDB through Mongoose. The Assignment 9 README is preserved in the collapsed historical section at the end.
+This is the next version of my Reading List project. It now has registration and login, and each account has its own books. Authors are shared, but only an administrator can edit or delete them.
 
-## Current status
+The book features from Assignment 10 are still there: adding and editing books, read status, ratings, tags, filters, sorting, pagination and statistics. The main change is that the server now checks who is making each request and which books belong to them.
 
-The backend has author and book routes, schema validation, case-insensitive book uniqueness, author references, filtering, sorting, pagination, database statistics, and a repeatable seed script. The backend evidence and experiments below were recorded against the current server and models using isolated test data.
+## What you need
 
-The React client uses function components and hooks, populated author names and string IDs, separate books and authors API modules, and a shared Fetch helper. It includes author selection and management, author filtering, editable tags, validation details, and server pagination using X-Total-Count. Mutations wait for the server response, controls are disabled while saving, and read requests are cancelled when their effect is replaced or unmounted.
+- Node.js 26 and npm.
+- Docker Desktop running, with Docker Compose available.
+- Two terminals: one for the API and one for the React client.
 
-The obsolete in-memory store and validators were removed in their own cleanup commit. Backend evidence and browser verification are recorded below. Review the reasoning explanations and express them in your own words before submission.
+The project uses Express 5, Mongoose 9, MongoDB 8, bcrypt, jsonwebtoken, React, React Router and Vite. The package lockfiles record the dependency versions used. Native bcrypt worked on this computer, so bcryptjs was not needed.
 
-## Run the project
+The commands below use Windows PowerShell. On another operating system, use `npm` instead of `npm.cmd` and the equivalent file-copy command.
 
-Use Node.js 26, Docker Desktop with Compose, and the dependency versions recorded in the package lockfiles. On Windows PowerShell, use `npm.cmd` if execution policy prevents `npm.ps1` from running.
+## Setting up a fresh clone
 
-From the repository root:
+Start in the repository root:
 
-~~~powershell
+```powershell
 docker compose up -d
-~~~
-
-For a fresh clone, open a server terminal:
-
-~~~powershell
 cd server
 npm.cmd ci
 Copy-Item .env.example .env
+```
+
+Only copy the example when setting up a new `.env`. If a local `.env` already exists, keep it and update its settings instead of overwriting it.
+
+Open `server/.env` in a text editor. The teacher or anyone cloning the project chooses their own secret and passwords; they do not need my local values. These lines belong in the file, not in the terminal.
+
+| Setting | Value or purpose |
+| --- | --- |
+| PORT | `3000` |
+| CLIENT_ORIGIN | `http://localhost:5173` |
+| MONGODB_URI | `mongodb://127.0.0.1:27017/readinglist` |
+| JWT_SECRET | A private random secret of at least 32 characters |
+| JWT_EXPIRES_IN | `1h`, or another duration such as `15m` |
+| SEED_PASSWORD | A password for the sample accounts |
+| ADMIN_EMAIL | The administrator address, normally `admin@example.com` |
+| ADMIN_PASSWORD | The password used by `seed-admin` |
+
+Passwords must have at least eight characters and use no more than 72 UTF-8 bytes. To generate a JWT secret, run this in the server terminal:
+
+```powershell
+node --input-type=module -e "import { randomBytes } from 'node:crypto'; console.log(randomBytes(48).toString('hex'))"
+```
+
+Copy the long output into `server/.env` after `JWT_SECRET=`. Keep the real `.env` private. The `.env.example` files contain placeholders and are the files included in Git.
+
+After saving the server settings, run:
+
+```powershell
 npm.cmd run seed
+npm.cmd run seed-admin
 npm.cmd run dev
-~~~
+```
 
-Copy the example only when creating the local environment file. Running the seed script clears the authors and books collections and replaces their data.
+**The full seed clears the books, authors and users collections in MONGODB_URI.** It then creates two normal users, one administrator, four authors and eight books. It also updates the book indexes so the old title-and-author uniqueness rule is replaced by the owner/title/author rule.
 
-In another terminal:
+The books cover fiction, science and fantasy. Two are read and rated, and three have tags. Alice starts with five books and Bob with three, so their statistics are different.
 
-~~~powershell
+| Account | Password after the commands above |
+| --- | --- |
+| `alice@example.com` | The SEED_PASSWORD chosen in `.env` |
+| `bob@example.com` | The SEED_PASSWORD chosen in `.env` |
+| The address in ADMIN_EMAIL | The ADMIN_PASSWORD chosen in `.env` |
+
+The full seed initially gives `admin@example.com` the SEED_PASSWORD too. Running `seed-admin` afterward updates the account matching ADMIN_EMAIL to use ADMIN_PASSWORD. With the default administrator email, it updates that same account. The standalone command can also be used later without clearing the books, and it reports a clear error if ADMIN_PASSWORD is missing.
+
+Keep the server terminal open. In a second terminal, starting from the repository root:
+
+```powershell
 cd client
 npm.cmd ci
 Copy-Item .env.example .env
 npm.cmd run dev
-~~~
+```
 
-The Vite React client opens at [http://localhost:5173](http://localhost:5173). Keep both development terminals running while using the app. Stop a running process with Ctrl+C. If the page shows Failed to fetch, check that MongoDB is running and the API terminal shows that it is listening on port 3000, then use Try again.
+The client example contains `VITE_API_URL=http://localhost:3000`. Leave off `/api`, because the API modules already add the route paths.
 
-The server scripts are:
+Open **http://localhost:5173**. You can log in with a sample account or register a new one. A new account starts with an empty shelf. The API runs on **http://localhost:3000** and MongoDB uses **127.0.0.1:27017**.
 
-| Command in server/ | Purpose |
+The existing Compose file uses `mongo:8`, binds the database port to loopback and keeps its data in a named volume. If another MongoDB container already uses port 27017, use that running local service or stop it before starting another container on the same port. Restart Vite or the API after changing its environment settings. Press Ctrl+C to stop a development server.
+
+## File responsibilities
+
+| File | Responsibility |
 | --- | --- |
-| npm.cmd start | Load .env and run server.js |
-| npm.cmd run dev | Load .env and run Node watch mode |
-| npm.cmd run seed | Reset and insert the sample data, then disconnect |
+| compose.yaml | Existing MongoDB container and volume |
+| server/config.js | Validate the JWT secret and port before connecting/listening |
+| server/server.js | Public authentication routes, protected API routes, startup and final errors |
+| server/models/User.js | Normalized unique email, hidden hash, user/admin role and timestamps |
+| server/models/Book.js | Required User owner and per-owner case-insensitive title/author uniqueness |
+| server/models/Author.js | Shared authors, unchanged |
+| server/models/toJSON.js | Expose string id, remove _id, __v and passwordHash |
+| server/passwords.js | Manual character and UTF-8 byte length checks |
+| server/middleware/auth.js | requireAuth, requireRole and generic Bearer 401 response |
+| server/middleware/requestLogger.js | Log method, URL, final status and duration; no headers or body |
+| server/middleware/validateId.js | Shared validation for every :id route |
+| server/seed.js, seed-admin.js | Environment-based sample data and administrator creation |
+| client/src/api/request.js | The only application Fetch helper; bearer header and registered 401 handler |
+| client/src/api/auth.js, books.js, authors.js | Resource operations using the helper |
+| client/src/AuthContext.jsx | Session bootstrap, /api/me validation, persistence, login/register/logout |
+| client/src/auth-context.js, useAuth.js | Context value and consuming hook, separated for Fast Refresh |
+| client/src/ProtectedRoute.jsx | Session gate and preservation of the requested URL |
+| client/src/pages/LoginPage.jsx | Login/registration toggle, server errors, busy controls |
+| client/src/pages/BooksPage.jsx | Existing book workflow plus current user, logout and role-aware authors |
 
-## Configuration
+## Middleware order
 
-| Location | Variable | Local value |
+| Order | Middleware / routes | Reason |
 | --- | --- | --- |
-| server/.env | PORT | 3000 |
-| server/.env | CLIENT_ORIGIN | http://localhost:5173 |
-| server/.env | MONGODB_URI | mongodb://127.0.0.1:27017/readinglist |
-| client/.env | VITE_API_URL | http://localhost:3000 |
+| 1 | requestLogger | Start timing before every response, including preflight and errors; log on finish |
+| 2 | cors | Answer browser OPTIONS before any token is needed and expose total-count/challenge headers |
+| 3 | express.json() | Parse JSON before routes and forward malformed-body errors to the JSON error handler |
+| 4 | POST /api/auth/register and /api/auth/login | Keep account creation and login public |
+| 5 | requireAuth on /api/books, /api/authors, /api/stats, /api/me, /api/crash prefixes | Automatically protect existing and future routes under these resources |
+| 6 | app.param('id', validateId), resource routes and requireRole('admin') | Validate all resource IDs and then check admin-only author mutations after authentication |
+| 7 | API and general 404 fallbacks | Unknown routes receive JSON |
+| 8 | Four-argument error handler | Malformed JSON becomes 400; unexpected errors including user-lookup outages become 500 |
 
-The API URL has no trailing `/api` because the API module supplies the route paths. Restart Vite after changing its environment file.
+Token parsing and verification happen separately from database lookup. Client token failures get the same 401 and WWW-Authenticate: Bearer header, while a database problem calls next(error). Roles are checked against the current loaded database user, so an old token cannot preserve a removed administrator role.
 
-Commit the `.env.example` files. Real `.env` files are excluded by the repository's `.gitignore` rules. Atlas users change their private MONGODB_URI value, document that choice at the top of the README, and retain the Compose file.
+## API behavior
 
-The root Compose file uses `mongo:8`, publishes `127.0.0.1:27017:27017`, and mounts the named `mongo-data` volume at `/data/db`. MongoDB connects before the HTTP server listens, with a 5-second server selection timeout. Both model indexes are initialized before requests are accepted.
-
-## Files
-
-- `compose.yaml`: MongoDB service and named volume.
-- `server/server.js`: Express routes, query checks, database statistics, startup and error handling.
-- `server/models/Author.js`: author schema, unique name, timestamps.
-- `server/models/Book.js`: book schema, author reference, embedded tags, validation and compound unique index.
-- `server/models/toJSON.js`: shared transform exposing string id and removing _id and __v.
-- `server/dbErrors.js`: database error translation.
-- `server/seed.js`: repeatable seed script.
-- `server/.env.example` and `client/.env.example`: configuration examples.
-- `client/src/App.jsx`: hooks, request cancellation, confirmed mutations, filters and pagination.
-- `client/src/api/books.js` and `client/src/api/authors.js`: book and author API operations.
-- `client/src/api/request.js`: shared Fetch helper, JSON errors and validation details.
-- `client/src/components/`: book forms and cards, filters, author management, statistics and error messages.
-- `README.md`: setup, backend evidence, reasoning notes and research.
-
-The server no longer contains or imports booksStore.js or validate.js.
-
-## React verification
-
-On December 1, 2026, `npm.cmd run lint` and `npm.cmd run build` both passed in the client folder. The production build transformed 26 modules successfully.
-
-The following checks were performed through the running browser with temporary records:
-
-- Retried after the API was started: the original 8 books, 4 authors and statistics loaded.
-- Added an author, then submitted a book with six tags: the page showed Validation failed and the detail A book can have at most 5 tags, while retaining the entered form values.
-- Saved the book with React and Test tags: the author name appeared and the tags were returned as react and test.
-- Tried deleting that referenced author: the page displayed Cannot delete an author who still has books and retained the author.
-- Opened the book editor: its author and tags were prefilled. Changed the title, year, tags, read state and rating, then saved successfully.
-- Marked the test book unread: the rating became empty and its rating control was disabled.
-- Filtered by the test author: one matching book appeared. Searched for a nonexistent title: zero matches and the empty state appeared.
-- Created enough temporary books for 11 total: Next opened page 2 of 2 with one book and Next disabled. Deleting that book returned to page 1 of 1 with 10 books.
-- Deleted the remaining temporary books and author: the author filter reset to All authors and the original dataset was restored.
-- Reloaded: 8 total, 2 read, 6 unread, average 4.5; the browser console had no errors.
-
-The effect cleanup and abort guards were also inspected to ensure obsolete requests cannot replace newer results. Fetch calls are confined to the shared API helper.
-
-## Data and API
-
-Each book references an Author ObjectId in MongoDB. API book responses populate that reference and expose the author as `{ "id": "...", "name": "..." }`. Tags are embedded strings, trimmed and converted to lowercase, with at most five tags of 1 to 20 characters each.
-
-Schemas define required fields, year bounds, integer checks, allowed genres, defaults and timestamps. A non-null rating must be an integer from 1 to 5 and requires read=true. Unknown body fields and client-supplied id values are ignored by the route field selection.
-
-Author names have a unique index. Books have a unique compound index on title and author, with English collation strength 2 so changing only title capitalization still produces a duplicate.
-
-| Method | Route | Successful response |
-| --- | --- | --- |
-| GET | /api/authors | 200, authors sorted by name |
-| GET | /api/authors/:id | 200, one author |
-| POST | /api/authors | 201, author and Location header |
-| PATCH | /api/authors/:id | 200, updated author |
-| DELETE | /api/authors/:id | 204, only when the author has no books |
-| GET | /api/books | 200, array and X-Total-Count header |
-| GET | /api/books/:id | 200, book with populated author |
-| POST | /api/books | 201, book and Location header |
-| PUT | /api/books/:id | 200, complete replacement |
-| PATCH | /api/books/:id | 200, partial change |
-| DELETE | /api/books/:id | 204, no body |
-| GET | /api/stats | 200, statistics computed from MongoDB |
-
-PUT and PATCH load the document, change its fields and call save(). PUT requires title, author and year; omitted optional fields return to the schema defaults. PATCH preserves omitted fields. Creating or changing a book checks that its author exists, and deleting an author with books returns 409.
-
-### Query options
-
-| Parameter | Accepted value |
+| Route | Access / result |
 | --- | --- |
-| genre | fiction, non-fiction, science, history, fantasy, other |
-| read | true or false |
-| author | A valid author ObjectId |
-| tag | A tag; the query trims and lowercases it |
-| q | Case-insensitive title substring; regex characters are escaped |
-| sort | title, year, rating, createdAt; default createdAt |
-| order | asc or desc; default asc |
-| limit | Integer from 1 to 50; default 10 |
-| page | Positive integer; default 1 |
+| POST /api/auth/register | Public; 201 user without a hash; normalized duplicate email 409; invalid fields 400 |
+| POST /api/auth/login | Public; 200 token and user; missing/non-string fields 400; wrong/unknown credentials identical 401 |
+| GET /api/me | Authenticated current user, no hash |
+| GET/POST /api/books, GET/PUT/PATCH/DELETE /api/books/:id | Authenticated, owner only, including administrators |
+| GET /api/stats | Caller-owned books only |
+| GET/POST /api/authors, GET /api/authors/:id | Any authenticated user |
+| PATCH/DELETE /api/authors/:id | Administrators only; referenced-author deletion remains 409 across all owners |
 
-Filters can be combined. Unknown parameters, repeated parameters and invalid values return 400. The response stays an array, and X-Total-Count reports the matching count before pagination. The page query and count run together using Promise.all; the CORS configuration exposes the count header to the browser.
+Every book read, count, write lookup and statistic includes the authenticated owner. The owner in an incoming body is ignored; PUT and PATCH cannot transfer it. An inaccessible book and a missing book both return the same 404 body. Existing genre/read/author/tag/title filters, sorting, pagination and X-Total-Count work on the caller's books. PUT resets omitted optional fields, whereas PATCH retains them.
 
-For rating sorting, unrated books have null ratings. They appear first in ascending order and last in descending order because MongoDB sorts null below numbers. This was also verified against the test data. [MongoDB BSON comparison order](https://www.mongodb.com/docs/manual/reference/bson-type-comparison-order/)
+JWTs use HS256 and the environment secret, with sub and role as application claims plus the standard iat and exp time claims. Verification pins HS256 and requires an expiry; malformed, expired, forged and deleted-user tokens receive a generic 401. Registration selects only email, passwordHash and role=user and relies on the unique database index for duplicates; it does not search before inserting.
 
-### Errors
+The client stores only `{ token, user }` under localStorage key `reading-list-session`. Bootstrap makes the token available to the helper before React's first request; ProtectedRoute waits for /api/me. A 401 for the current sent token clears the session and shows an expiry message; a rejected stale request cannot clear a newer session. Mutations wait for successful responses, React updates are immutable, and user text is rendered as text.
 
-- Malformed resource ID: 400. Valid ID with no matching resource: 404.
-- Schema validation failure: 400 with error and a details array.
-- Duplicate index error code 11000: 409.
-- Book author that does not exist: 400.
-- Deleting an author with books: 409.
-- Malformed JSON: 400 with a JSON error.
-- Unknown API route: 404 with `{ "error": "Not found" }`.
-- Unexpected errors: logged on the server; 500 with `{ "error": "Something went wrong" }`.
+## What was checked
 
-GET /api/crash retains the Assignment 9 async-error demonstration. The four-argument error middleware is after the routes.
+Both `npm.cmd run lint` and `npm.cmd run build` passed in the client folder after fixing the missing author-update export. There are no new test scripts or documentation-generation tools in the repository.
 
-## Seed data
+The API checks covered registration, duplicate emails, invalid inputs, login, /api/me, missing and invalid tokens, ownership, per-user uniqueness and statistics, administrator author actions, malformed JSON and unknown routes. They also checked that a database failure during authentication returns 500 rather than 401, that hashes are hidden by default and removed from JSON, and that the server refuses to start with a missing or short secret.
 
-The script creates 4 authors and 8 books: 4 fiction, 2 fantasy and 2 science. Two books are read and rated, with ratings 5 and 4; three books have tags. Both collections are cleared before insertion, and the connection is closed in finally.
+The full seed was run twice against a temporary database and still produced the expected sample data. The administrator command was also repeated to check that it updates the matching account rather than creating duplicates. The API evidence below contains 45 recorded requests using `curl --include`.
 
-The repeated seed test succeeded twice, each time printing:
+The browser checks covered registration, returning to the requested page after login, session persistence after a reload, a new user's empty shelf, adding a book, author-name display, normalized tags, administrator author editing, server error messages, logout and automatic redirection after token expiry. Temporary browser accounts and records were removed afterward, leaving three sample accounts, four authors and eight books.
 
-~~~text
-Seeded 4 authors and 8 books
-~~~
+The curl checks used the actual server and models from this repository with a temporary database and an available HTTP port. That is why the recorded API port differs from the normal port 3000. The temporary database was removed afterward. Passwords, token values and the database hash value are redacted; status lines, other headers and response fields are captured output. Content-Length is the original header, before those redactions.
 
-## Assignment 10 curl evidence
+## Reasoning questions
 
-The following responses were recorded on 30 November 2026 using the current backend code and schemas. Verification used a separate temporary MongoDB database seeded by the project's seed script; the regular readinglist database was not modified. The test server used an automatically allocated HTTP port, so the recorded URLs differ from normal port 3000.
+### Why does middleware order matter?
 
-Commands are shown in PowerShell form. JSON input was supplied to curl on stdin; the response status lines, headers and bodies below are captured output. The final two requests belong to the isolated referential-integrity experiment with its guard temporarily removed in a scratch server copy.
+For the experiment, authentication was put before CORS in a temporary server. The browser showed `Failed to fetch`, and OPTIONS was the first request to fail: it received 401 without an Access-Control-Allow-Origin header, so the browser never sent the GET. Keeping CORS before authentication lets the preflight finish without a token. The browser error and HTTP responses are included below.
 
-### 1. Statistics before a change
+### Why bcrypt instead of SHA-256?
 
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53025/api/stats"
-~~~
+Bcrypt is designed to make password guessing expensive and includes a salt in each hash. SHA-256 is a fast general-purpose hash, so using it directly would let an attacker try guesses much faster. On this computer, cost 14 took about sixteen times as long as cost 10; a higher cost slows an attacker down but also makes each login more expensive for the server. The application uses the required cost 12 and awaits the asynchronous bcrypt functions.
 
-~~~text
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 99
-ETag: W/"63-2vCLMNaztEVebZGZhH4D935bNRE"
-Date: Mon, 30 Nov 2026 20:55:33 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+These are the measured samples. The login timings include local HTTP and curl-process overhead; the hashing timings measure the hash call itself.
 
-{"total":8,"read":2,"unread":6,"averageRating":4.5,"byGenre":{"fiction":4,"fantasy":2,"science":2}}
-~~~
+| Check | Recorded times in milliseconds | Average |
+| --- | --- | --- |
+| Bcrypt cost 10 | 56.3, 56.5, 56.3 | 56.4 ms |
+| Bcrypt cost 14 | 898.9, 896.9, 897.3 | 897.7 ms |
+| Login: wrong | 256.6, 259.1, 256.6, 257.6, 268.6, 255.6 | 259.0 ms |
+| Login: unknown | 258, 257.2, 257.3, 257.3, 255.6, 256 | 256.9 ms |
 
-### 2. Combined query with total-count header
+### What happened when the token was changed?
 
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53025/api/books?genre=science&limit=1&page=1&sort=title"
-~~~
+A valid token's payload was decoded, its role was changed to `admin`, and the changed payload was sent with the original signature. The API returned 401 because the signature no longer matched. Calling `jwt.decode` on that same token returned the altered role, since decoding only reads the contents and does not verify them. That is why access decisions use `jwt.verify` and the current user from MongoDB.
 
-~~~text
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-X-Total-Count: 2
-Content-Type: application/json; charset=utf-8
-Content-Length: 299
-ETag: W/"12b-sbqKtPwVegOevuv92ZcJqtFKiGM"
-Date: Mon, 30 Nov 2026 20:55:33 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+### When should the API return 401, 403 or 404?
 
-[{"title":"A Brief History of Time","author":{"name":"Stephen Hawking","id":"6b0de2c2cdd661cb7f0be53a"},"year":1988,"genre":"science","read":false,"rating":null,"tags":["space","physics"],"createdAt":"2026-11-30T20:55:30.296Z","updatedAt":"2026-11-30T20:55:30.296Z","id":"6b0de2c2cdd661cb7f0be540"}]
-~~~
+A call to `/api/me` without a token returns 401 because the server has not established the caller's identity. A normal user deleting an author gets 403 because they are logged in but do not have the administrator role. Bob requesting Alice's book gets 404, just like a nonexistent book, so the response does not reveal whether another user's private book exists. Returning 401 for Bob would incorrectly imply that his login was invalid, while 403 would reveal the private resource.
 
-### 3. One book with populated author
+### Do failed logins reveal which emails exist?
 
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53025/api/books/6b0de2c2cdd661cb7f0be540"
-~~~
+An unknown email and a wrong password returned the same status, message and Bearer challenge: 401 with `Authentication required`. Six alternating timing samples for each case are shown above. The unknown-email path still runs bcrypt.compare against a dummy cost-12 hash, which avoids skipping the expensive password comparison. Small timing differences can still come from database caching, scheduling and network noise, so these measurements do not prove that account enumeration is impossible.
 
-~~~text
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 297
-ETag: W/"129-1WrvofMUUdfVktYz0CCgZa/nCvU"
-Date: Mon, 30 Nov 2026 20:55:33 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+### Does logging out invalidate the token?
 
-{"title":"A Brief History of Time","author":{"name":"Stephen Hawking","id":"6b0de2c2cdd661cb7f0be53a"},"year":1988,"genre":"science","read":false,"rating":null,"tags":["space","physics"],"createdAt":"2026-11-30T20:55:30.296Z","updatedAt":"2026-11-30T20:55:30.296Z","id":"6b0de2c2cdd661cb7f0be540"}
-~~~
+After logging out in the browser, a previously issued token was sent again with curl, and `/api/me` still returned 200. Logout removes the browser's saved session, but a correctly signed token remains usable until it expires, unless the user is removed or another verification condition changes. Immediate revocation would need server-side tracking, such as a denylist or a token version checked on each request. Those extensions are not implemented here.
 
-### 4. Create book with Location header
+### Where is the token stored?
 
-~~~powershell
-'{"title":"README Evidence Book","author":"6b0de2c2cdd661cb7f0be53a","year":2020,"genre":"science"}' | curl.exe --include --silent --show-error --request POST --header "Content-Type: application/json" --data-binary "@-" "http://localhost:53025/api/books"
-~~~
+The client saves only the token and user object in localStorage so the session survives a reload. This makes XSS a concern because malicious JavaScript could read the token; the app renders user text through React and never inserts it as HTML. An httpOnly cookie would stop JavaScript reading the credential directly, but automatic cookie sending introduces CSRF considerations. This assignment uses the required Authorization header rather than a cookie session.
 
-~~~text
+## Self-study notes
+
+- **72 bytes:** Bcrypt uses only the first 72 bytes, and UTF-8 text can contain multiple bytes per character. The password helper enforces at least eight characters and Buffer.byteLength(password, 'utf8') <= 72 before hashing; the test sends 19 emoji and gets 400 rather than silent truncation. [bcrypt password limit](https://github.com/kelektiv/node.bcrypt.js#security-issues-and-concerns)
+- **Dummy hash:** The server hashes a random throwaway value once at startup with cost 12. For an unknown email it still awaits bcrypt.compare against that hash, then returns the same generic response. This avoids an early-return enumeration shortcut. [OWASP discrepancy factors](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#authentication-responses)
+- **Random secret:** Node's randomBytes supplies cryptographically strong random bytes; converting 48 bytes to hex gives a private 96-character value. The startup validator rejects absent/short secrets before listening. The generated value lives only in the ignored environment file. [Node crypto.randomBytes](https://nodejs.org/api/crypto.html#cryptorandombytessize-callback)
+- **JWT options/errors:** Signing specifies HS256 and expiresIn; verification pins algorithms: ['HS256']. TokenExpiredError, JsonWebTokenError and NotBeforeError map to the generic 401. Unexpected verification/database failures go to the final 500 handler. [jsonwebtoken options and errors](https://github.com/auth0/node-jsonwebtoken)
+- **Bearer challenge:** A 401 must explain which authentication scheme can be used. Both invalid credentials and invalid/missing tokens send WWW-Authenticate: Bearer, including otherwise identical unknown-email and wrong-password responses. [MDN WWW-Authenticate](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/WWW-Authenticate)
+- **Expired token:** The expiry experiment signed an otherwise valid test token with expiresIn: -1, making its expiry already past, and received 401. The browser expiry experiment separately used a real login token lasting three seconds, then reloaded after it expired. [jsonwebtoken expiry option](https://github.com/auth0/node-jsonwebtoken)
+- **Refresh tokens:** A refresh token is a separate, longer-lived credential exchanged for a new short-lived access token. It needs its own protection, revocation and rotation policy; it is explained here but not implemented, and no Auth0 service is used. [Auth0 refresh-token concepts](https://auth0.com/docs/secure/tokens/refresh-tokens)
+- **React routing:** BrowserRouter wraps the context and Routes; a protected layout returns Outlet only after authentication, or Navigate with the originally requested location. The login page uses that location after success. [React Router declarative routing](https://reactrouter.com/start/declarative/routing)
+
+## Problems I ran into
+
+The biggest backend change was making ownership consistent. It had to be included in single-book lookups, updates, deletion, pagination counts and statistics, not just the list route. The old unique book index also needed to be replaced during the seed; otherwise two different users could still be blocked from saving the same title and author.
+
+The client initially built with a warning because BooksPage called `updateAuthor`, but the authors API module did not export it. Adding the PATCH request fixed the warning, and editing a temporary author in the browser confirmed that the complete flow worked. Session startup also needed care: the saved token has to reach the request helper before the first request after a reload.
+
+## Git history
+
+The `assignment10-final` tag marks the previous assignment. The history after it can be checked with:
+
+```powershell
+git log --oneline assignment10-final..HEAD
+git rev-list --count assignment10-final..HEAD
+```
+
+The assignment asks for at least 15 meaningful commits and visible progress over time. The log contains the actual commit dates and changes; no dates were changed to manufacture a timeline.
+
+## Recorded evidence
+
+The following sections contain the actual curl, MongoDB and browser results from 7 December 2026. The IDs and available test port belong to that recorded run. When repeating a request, use the IDs and tokens returned by your own local server.
+
+## Curl evidence
+
+Captured on 7 December 2026 against a disposable local database. Passwords and bearer token values are redacted. Status lines, headers and response fields are captured from curl --include. The test process chose an available port.
+
+### 1. Registration returns no hash
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/register" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"email":"new@example.com","password":"<TEST_PASSWORD>"}`
+
+```http
 HTTP/1.1 201 Created
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Location: /api/books/6b0de2c54c610042b1aceb66
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 277
-ETag: W/"115-Is7YU2HTKnqNNsn+WUDpPWvpaq0"
-Date: Mon, 30 Nov 2026 20:55:33 GMT
+Content-Length: 151
+ETag: W/"97-eauyBRD1oTAXs0yY4i5+oVAO6mI"
+Date: Mon, 07 Dec 2026 15:16:51 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"title":"README Evidence Book","author":{"name":"Stephen Hawking","id":"6b0de2c2cdd661cb7f0be53a"},"year":2020,"genre":"science","read":false,"rating":null,"tags":[],"createdAt":"2026-11-30T20:55:33.930Z","updatedAt":"2026-11-30T20:55:33.930Z","id":"6b0de2c54c610042b1aceb66"}
-~~~
+{"email":"new@example.com","role":"user","createdAt":"2026-12-07T15:16:51.388Z","updatedAt":"2026-12-07T15:16:51.388Z","id":"6b16cde3990896ea887b8349"}
+```
 
-### 5. Statistics after creation
+### 2. Registration ignores a requested admin role
 
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53025/api/stats"
-~~~
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/register" --header "Content-Type: application/json" --data-binary @request.json
+```
 
-~~~text
-HTTP/1.1 200 OK
+request.json: `{"email":"role@example.com","password":"<TEST_PASSWORD>","role":"admin","unexpected":true}`
+
+```http
+HTTP/1.1 201 Created
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 99
-ETag: W/"63-KbZUN34h5AioSY/BQirWjAzbfng"
-Date: Mon, 30 Nov 2026 20:55:33 GMT
+Content-Length: 152
+ETag: W/"98-LmtxWDii5y2fV+vOkdsM6CoJf8U"
+Date: Mon, 07 Dec 2026 15:16:51 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"total":9,"read":2,"unread":7,"averageRating":4.5,"byGenre":{"fiction":4,"fantasy":2,"science":3}}
-~~~
+{"email":"role@example.com","role":"user","createdAt":"2026-12-07T15:16:51.650Z","updatedAt":"2026-12-07T15:16:51.650Z","id":"6b16cde3990896ea887b834a"}
+```
 
-### 6. Schema validation includes field details
+### 3. Duplicate normalized email
 
-~~~powershell
-'{"title":"Invalid year","author":"6b0de2c2cdd661cb7f0be53a","year":999}' | curl.exe --include --silent --show-error --request POST --header "Content-Type: application/json" --data-binary "@-" "http://localhost:53025/api/books"
-~~~
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/register" --header "Content-Type: application/json" --data-binary @request.json
+```
 
-~~~text
-HTTP/1.1 400 Bad Request
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 104
-ETag: W/"68-JRtPWB0Q5NuIoy1Hga6+xgM1DMo"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+request.json: `{"email":" NEW@EXAMPLE.COM ","password":"<TEST_PASSWORD>"}`
 
-{"error":"Validation failed","details":["Path `year` (999) is less than minimum allowed value (1000)."]}
-~~~
-
-### 7. Malformed book id
-
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53025/api/books/invalid"
-~~~
-
-~~~text
-HTTP/1.1 400 Bad Request
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 27
-ETag: W/"1b-goxCJhkaRe4RNY94h7BDI5WMAnE"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"error":"Invalid book id"}
-~~~
-
-### 8. Well-formed missing book id
-
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53025/api/books/000000000000000000000000"
-~~~
-
-~~~text
-HTTP/1.1 404 Not Found
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 26
-ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"error":"Book not found"}
-~~~
-
-### 9. Book author id does not exist
-
-~~~powershell
-'{"title":"Missing author","author":"000000000000000000000000","year":2020}' | curl.exe --include --silent --show-error --request POST --header "Content-Type: application/json" --data-binary "@-" "http://localhost:53025/api/books"
-~~~
-
-~~~text
-HTTP/1.1 400 Bad Request
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 33
-ETag: W/"21-jqjIm7gflH5qz/cWGbdYXRXiACw"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"error":"Author does not exist"}
-~~~
-
-### 10. Case-insensitive duplicate book
-
-~~~powershell
-'{"title":"readme evidence book","author":"6b0de2c2cdd661cb7f0be53a","year":2020}' | curl.exe --include --silent --show-error --request POST --header "Content-Type: application/json" --data-binary "@-" "http://localhost:53025/api/books"
-~~~
-
-~~~text
+```http
 HTTP/1.1 409 Conflict
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
 Content-Length: 53
 ETag: W/"35-U5N6jK++59fV+OHV/tk2IbHs7BU"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
+Date: Mon, 07 Dec 2026 15:16:51 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
 {"error":"A record with these values already exists"}
-~~~
+```
 
-### 11. Author deletion is blocked while books reference it
+### 4. Invalid email
 
-~~~powershell
-curl.exe --include --silent --show-error --request DELETE "http://localhost:53025/api/authors/6b0de2c2cdd661cb7f0be53a"
-~~~
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/register" --header "Content-Type: application/json" --data-binary @request.json
+```
 
-~~~text
-HTTP/1.1 409 Conflict
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 55
-ETag: W/"37-D353Pe7P6Ls2vHxJ8x42via4/yc"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+request.json: `{"email":"bad","password":"<TEST_PASSWORD>"}`
 
-{"error":"Cannot delete an author who still has books"}
-~~~
-
-### 12. Rating an unread book is rejected
-
-~~~powershell
-'{"rating":4}' | curl.exe --include --silent --show-error --request PATCH --header "Content-Type: application/json" --data-binary "@-" "http://localhost:53025/api/books/6b0de2c54c610042b1aceb66"
-~~~
-
-~~~text
+```http
 HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 104
-ETag: W/"68-8DkDdJ5/YyKgwl9Tc6cFu6c61NQ"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
+Content-Length: 37
+ETag: W/"25-bIN9VSnwx6GgOPuLJAQI4+0tQv0"
+Date: Mon, 07 Dec 2026 15:16:51 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"Validation failed","details":["Rating must be an integer and is only allowed for read books"]}
-~~~
+{"error":"A valid email is required"}
+```
 
-### 13. First book deletion
+### 5. Short password
 
-~~~powershell
-curl.exe --include --silent --show-error --request DELETE "http://localhost:53025/api/books/6b0de2c54c610042b1aceb66"
-~~~
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/register" --header "Content-Type: application/json" --data-binary @request.json
+```
 
-~~~text
-HTTP/1.1 204 No Content
+request.json: `{"email":"short@example.com","password":"<TEST_PASSWORD>"}`
+
+```http
+HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Date: Mon, 30 Nov 2026 20:55:34 GMT
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 55
+ETag: W/"37-nMB6R38K32qNQeyaVw686Iycwls"
+Date: Mon, 07 Dec 2026 15:16:51 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
-~~~
 
-### 14. Same deletion repeated
+{"error":"Password must contain at least 8 characters"}
+```
 
-~~~powershell
-curl.exe --include --silent --show-error --request DELETE "http://localhost:53025/api/books/6b0de2c54c610042b1aceb66"
-~~~
+### 6. UTF-8 password exceeds 72 bytes
 
-~~~text
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/register" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"email":"bytes@example.com","password":"<TEST_PASSWORD>"}`
+
+```http
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 56
+ETag: W/"38-ICfjdXoHpVMC+MbYU37+uL5WZLg"
+Date: Mon, 07 Dec 2026 15:16:52 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Password must contain at most 72 UTF-8 bytes"}
+```
+
+### 7. Login ALICE@EXAMPLE.COM
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/login" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"email":"ALICE@EXAMPLE.COM","password":"<TEST_PASSWORD>"}`
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 364
+ETag: W/"16c-FWYXqAhUt2WH8Wgj4Znpz7E8x54"
+Date: Mon, 07 Dec 2026 15:16:52 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"token":"<TEST_TOKEN_REDACTED>","user":{"email":"alice@example.com","role":"user","createdAt":"2026-12-07T15:16:45.556Z","updatedAt":"2026-12-07T15:16:45.556Z","id":"6b16cdddf53baa8df8477c2f"}}
+```
+
+### 8. Login bob@example.com
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/login" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"email":"bob@example.com","password":"<TEST_PASSWORD>"}`
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 362
+ETag: W/"16a-Sz3AqCivWALzRcCCqHDNaQpvnBA"
+Date: Mon, 07 Dec 2026 15:16:52 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"token":"<TEST_TOKEN_REDACTED>","user":{"email":"bob@example.com","role":"user","createdAt":"2026-12-07T15:16:45.556Z","updatedAt":"2026-12-07T15:16:45.556Z","id":"6b16cdddf53baa8df8477c30"}}
+```
+
+### 9. Login admin@example.com
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/login" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"email":"admin@example.com","password":"<TEST_PASSWORD>"}`
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 366
+ETag: W/"16e-tEfxXnTPw6n4WptD5HPXJlzEBzQ"
+Date: Mon, 07 Dec 2026 15:16:52 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"token":"<TEST_TOKEN_REDACTED>","user":{"email":"admin@example.com","createdAt":"2026-12-07T15:16:45.785Z","role":"admin","updatedAt":"2026-12-07T15:16:45.785Z","id":"6b16cddd65fe7f5781f4a4e7"}}
+```
+
+### 10. Wrong password
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/login" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"email":"alice@example.com","password":"<TEST_PASSWORD>"}`
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+### 11. Unknown email
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/login" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"email":"absent@example.com","password":"<TEST_PASSWORD>"}`
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+### 12. Current user
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/me" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 153
+ETag: W/"99-7wK99a/t7mY/l+LwlwVvmDvqXIA"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"email":"alice@example.com","role":"user","createdAt":"2026-12-07T15:16:45.556Z","updatedAt":"2026-12-07T15:16:45.556Z","id":"6b16cdddf53baa8df8477c2f"}
+```
+
+### 13. Missing token
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/me"
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+### 14. Role changed without resigning token
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/me" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+### 15. Expired token
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/me" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+### 16. Unapproved algorithm
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/me" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+### 17. Malformed bearer token
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/me" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+### 18. Shared authors
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/authors" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 592
+ETag: W/"250-mry9gYPZf4J3n4c/jFwDpByE7Js"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+[{"name":"George Orwell","born":1903,"createdAt":"2026-12-07T15:16:45.792Z","updatedAt":"2026-12-07T15:16:45.792Z","id":"6b16cdddf53baa8df8477c32"},{"name":"J. R. R. Tolkien","born":1892,"createdAt":"2026-12-07T15:16:45.792Z","updatedAt":"2026-12-07T15:16:45.792Z","id":"6b16cdddf53baa8df8477c34"},{"name":"Jane Austen","born":1775,"createdAt":"2026-12-07T15:16:45.792Z","updatedAt":"2026-12-07T15:16:45.792Z","id":"6b16cdddf53baa8df8477c31"},{"name":"Stephen Hawking","born":1942,"createdAt":"2026-12-07T15:16:45.792Z","updatedAt":"2026-12-07T15:16:45.792Z","id":"6b16cdddf53baa8df8477c33"}]
+```
+
+### 19. Own books and count header
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/books" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+X-Total-Count: 5
+Content-Type: application/json; charset=utf-8
+Content-Length: 1564
+ETag: W/"61c-2PEdv7v93RzkI0V9nG1l1fuRKHk"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+[{"owner":"6b16cdddf53baa8df8477c2f","title":"Pride and Prejudice","author":{"name":"Jane Austen","id":"6b16cdddf53baa8df8477c31"},"year":1813,"genre":"fiction","read":true,"rating":5,"tags":["classic","romance"],"createdAt":"2026-12-07T15:16:45.799Z","updatedAt":"2026-12-07T15:16:45.799Z","id":"6b16cdddf53baa8df8477c35"},{"owner":"6b16cdddf53baa8df8477c2f","title":"Emma","author":{"name":"Jane Austen","id":"6b16cdddf53baa8df8477c31"},"year":1815,"genre":"fiction","read":false,"rating":null,"tags":[],"createdAt":"2026-12-07T15:16:45.800Z","updatedAt":"2026-12-07T15:16:45.800Z","id":"6b16cdddf53baa8df8477c36"},{"owner":"6b16cdddf53baa8df8477c2f","title":"1984","author":{"name":"George Orwell","id":"6b16cdddf53baa8df8477c32"},"year":1949,"genre":"fiction","read":true,"rating":4,"tags":["dystopia","politics"],"createdAt":"2026-12-07T15:16:45.800Z","updatedAt":"2026-12-07T15:16:45.800Z","id":"6b16cdddf53baa8df8477c37"},{"owner":"6b16cdddf53baa8df8477c2f","title":"Animal Farm","author":{"name":"George Orwell","id":"6b16cdddf53baa8df8477c32"},"year":1945,"genre":"fiction","read":false,"rating":null,"tags":[],"createdAt":"2026-12-07T15:16:45.800Z","updatedAt":"2026-12-07T15:16:45.800Z","id":"6b16cdddf53baa8df8477c38"},{"owner":"6b16cdddf53baa8df8477c2f","title":"A Brief History of Time","author":{"name":"Stephen Hawking","id":"6b16cdddf53baa8df8477c33"},"year":1988,"genre":"science","read":false,"rating":null,"tags":["space","physics"],"createdAt":"2026-12-07T15:16:45.800Z","updatedAt":"2026-12-07T15:16:45.800Z","id":"6b16cdddf53baa8df8477c39"}]
+```
+
+### 20. Another user cannot read this book
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/books/6b16cdddf53baa8df8477c35" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
 HTTP/1.1 404 Not Found
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
 Content-Length: 26
 ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
+Date: Mon, 07 Dec 2026 15:16:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
 {"error":"Book not found"}
-~~~
-
-### 15. Repeated query parameter
-
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53025/api/books?genre=fiction&genre=history"
-~~~
-
-~~~text
-HTTP/1.1 400 Bad Request
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 43
-ETag: W/"2b-KbQSL0nV4gn4Jssr/vMGu9RuLK4"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"error":"Repeated query parameter: genre"}
-~~~
-
-### 16. Malformed JSON body
-
-~~~powershell
-'{' | curl.exe --include --silent --show-error --request POST --header "Content-Type: application/json" --data-binary "@-" "http://localhost:53025/api/books"
-~~~
-
-~~~text
-HTTP/1.1 400 Bad Request
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 31
-ETag: W/"1f-mmbNKNr5+JE5unTdzNmIUtedyt8"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"error":"Malformed JSON body"}
-~~~
-
-### 17. Statistics immediately before server-process restart
-
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53025/api/stats"
-~~~
-
-~~~text
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 99
-ETag: W/"63-2vCLMNaztEVebZGZhH4D935bNRE"
-Date: Mon, 30 Nov 2026 20:55:34 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"total":8,"read":2,"unread":6,"averageRating":4.5,"byGenre":{"fiction":4,"fantasy":2,"science":2}}
-~~~
-
-### 18. Statistics after server-process restart
-
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53046/api/stats"
-~~~
-
-~~~text
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 99
-ETag: W/"63-2vCLMNaztEVebZGZhH4D935bNRE"
-Date: Mon, 30 Nov 2026 20:55:35 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"total":8,"read":2,"unread":6,"averageRating":4.5,"byGenre":{"fiction":4,"fantasy":2,"science":2}}
-~~~
-
-### 19. Temporary experiment: author check removed in isolated server copy
-
-~~~powershell
-curl.exe --include --silent --show-error --request DELETE "http://localhost:53055/api/authors/6b0de2c7cdd661cb7f0be546"
-~~~
-
-~~~text
-HTTP/1.1 204 No Content
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Date: Mon, 30 Nov 2026 20:55:35 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-~~~
-
-### 20. Temporary experiment: populate after author deletion
-
-~~~powershell
-curl.exe --include --silent --show-error --request GET "http://localhost:53055/api/books/6b0de2c7cdd661cb7f0be547"
-~~~
-
-~~~text
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 221
-ETag: W/"dd-WoVzaSLN54vRdJUXC6ReGVWpV0k"
-Date: Mon, 30 Nov 2026 20:55:35 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"title":"Integrity Probe Book","author":null,"year":2020,"genre":"other","read":false,"rating":null,"tags":[],"createdAt":"2026-11-30T20:55:35.080Z","updatedAt":"2026-11-30T20:55:35.080Z","id":"6b0de2c7cdd661cb7f0be547"}
-~~~
-
-## mongosh evidence
-
-These commands ran inside the MongoDB container against the isolated verification database:
-
-~~~javascript
-db.books.findOne()
-~~~
-
-~~~text
-{
-  _id: ObjectId('6b0de2c2cdd661cb7f0be53f'),
-  title: 'Animal Farm',
-  author: ObjectId('6b0de2c2cdd661cb7f0be539'),
-  year: 1945,
-  genre: 'fiction',
-  read: false,
-  rating: null,
-  tags: [],
-  createdAt: ISODate('2026-11-30T20:55:30.296Z'),
-  updatedAt: ISODate('2026-11-30T20:55:30.296Z'),
-  __v: 0
-}
-~~~
-
-~~~javascript
-db.authors.findOne()
-~~~
-
-~~~text
-{
-  _id: ObjectId('6b0de2c2cdd661cb7f0be538'),
-  name: 'Jane Austen',
-  born: 1775,
-  createdAt: ISODate('2026-11-30T20:55:30.290Z'),
-  updatedAt: ISODate('2026-11-30T20:55:30.290Z'),
-  __v: 0
-}
-~~~
-
-~~~javascript
-db.books.getIndexes()
-~~~
-
-~~~text
-[
-  { v: 2, key: { _id: 1 }, name: '_id_' },
-  {
-    v: 2,
-    key: { title: 1, author: 1 },
-    name: 'title_1_author_1',
-    unique: true,
-    collation: {
-      locale: 'en',
-      caseLevel: false,
-      caseFirst: 'off',
-      strength: 2,
-      numericOrdering: false,
-      alternate: 'non-ignorable',
-      maxVariable: 'punct',
-      normalization: false,
-      backwards: false,
-      version: '57.1'
-    }
-  }
-]
-~~~
-
-The book's author field is stored as an ObjectId, while the author's name is in the authors collection. Stored documents retain _id and __v; the shared JSON transform changes the HTTP representation. The title_1_author_1 index is unique and has collation strength 2.
-
-## Reasoning notes
-
-These notes describe the recorded experiments. Review the explanations and put them into your own words for the assignment's 2-to-4-sentence answers.
-
-1. **Persistence.** Restarting the test server process preserved all eight seeded books. In a separate Compose project using mongo:8 and a named volume at /data/db, a probe document survived down followed by up, but its count became zero after down -v followed by up without seeding. The named volume explains persistence across container replacement, while -v removes that volume. [Docker compose down](https://docs.docker.com/reference/cli/docker/compose/down/)
-
-2. **Unique.** Creating the same title and author again, with different title capitalization, produced MongoServerError with code 11000. Unique creates a database index rather than a Mongoose field validator, so duplicate failures are handled separately from ValidationError. The shared database error helper translates code 11000 into HTTP 409. [Mongoose validation and unique](https://mongoosejs.com/docs/validation.html)
-
-3. **Update validators.** The scratch experiment stored year 2027 with findByIdAndUpdate and no options. After restoring year 2020, the same future-year update with runValidators:true failed with ValidationError and left the stored year at 2020. The application uses find, change and save so validation sees the full document, including the relationship between read and rating. [Mongoose update validation](https://mongoosejs.com/docs/validation.html#update-validators)
-
-4. **Not found versus invalid.** A malformed ObjectId is rejected with 400 before the route queries MongoDB; without this guard, casting a malformed value can produce CastError. A well-formed ObjectId that matches nothing is accepted as an ID, but findById returns null. That case becomes 404 because the resource does not exist.
-
-5. **Embedding versus referencing.** Tags belong to one book and form a short bounded list, so they are embedded in that book document. Authors have an independent resource and can be shared by many books, so books reference them. If tags needed their own descriptions and management, a separate tag collection could be useful.
-
-6. **Integrity and populate.** In a scratch server copy with the author-deletion check removed, deletion succeeded and requesting a related book returned author:null. Populate resolves stored author IDs into author documents, and a missing referenced document cannot be populated. For ten books, debug logging showed one books.find and one authors.find with the referenced IDs batched into an $in query. [Mongoose populate](https://mongoosejs.com/docs/populate.html)
-
-7. **Secrets and configuration.** The local connection string belongs in server/.env; .env.example, server.js and seed.js also contain the non-secret local connection example or fallback. The ignore rules exclude real environment files, while example files and source are committed. A classmate or Atlas user changes MONGODB_URI in their private environment file, and the Node scripts load that value without a source-code edit.
-
-### Recorded experiment observations
-
-~~~text
-Seed script ran twice successfully; both runs printed Seeded 4 authors and 8 books.
-
-Restarted the actual test server process: all 8 seeded books and the statistics were unchanged.
-
-Duplicate experiment: name=MongoServerError, code=11000.
-
-findByIdAndUpdate with no options stored future year 2027.
-
-With runValidators:true, future year failed with ValidationError; stored year stayed 2020.
-
-find -> change -> save rejected changing only read to false on a book whose rating was 4.
-
-In an isolated server copy with the author-deletion check temporarily removed, deletion returned 204 and the book response contained author:null. The original project check was unchanged.
-
-Populate experiment returned 10 books; debug output showed 2 find queries:
-books.find [{},{"limit":10}]
-authors.find [{"_id":{"$in":["6b0de2c2cdd661cb7f0be539","6b0de2c2cdd661cb7f0be538","6b0de2c2cdd661cb7f0be53b","6b0de2c2cdd661cb7f0be53a"]}},{"projection":{"name":1}}]
-
-Normal JSON keys: title, author, year, genre, read, rating, tags, createdAt, updatedAt, id
-Lean object keys: _id, title, author, year, genre, read, rating, tags, createdAt, updatedAt, __v
-
-Rating sort ascending: first rating=null; descending: first rating=5, last rating=null.
-
-Separate Docker project codex-a10-readme-1796072123141 used mongo:8 and a named mongo-data volume at /data/db, with no host ports. Count before down: 1; after down/up: 1; after down -v/up without seeding: 0.
-~~~
-
-The persistence experiment used a separate Docker project with its own named volume and no published host port. Container shell commands were sufficient for that test; the actual project keeps its required localhost-only port mapping. The scratch resources were removed after recording the results.
-
-## Self-study
-
-- **Case-insensitive uniqueness:** The compound index uses collation with locale en and strength 2. The duplicate-case experiment returned 11000 at the database and 409 through the API. [MongoDB case-insensitive indexes](https://www.mongodb.com/docs/manual/core/index-case-insensitive/)
-- **Statistics choice:** The current implementation selects genre, read and rating from MongoDB on every request and calculates the totals in JavaScript. It keeps the previous response shape and rounds the average to two decimal places; no rated books produces null. This is straightforward for the assignment dataset, while an aggregation pipeline would avoid transferring every book as the collection grows. [Mongoose aggregation API](https://mongoosejs.com/docs/api/aggregate.html)
-- **ObjectId checks:** isValidObjectId accepts values Mongoose can cast, while isObjectIdOrHexString is stricter. The HTTP routes use the stricter helper for path IDs and author references. [Mongoose isObjectIdOrHexString](https://mongoosejs.com/docs/api/mongoose.html#Mongoose.prototype.isObjectIdOrHexString())
-- **Debug logging:** A temporary mongoose debug callback captured the two queries shown in the observations. Debug logging was disabled after the experiment. [Mongoose debug option](https://mongoosejs.com/docs/api/mongoose.html#Mongoose.prototype.set())
-- **Lean:** The recorded normal JSON result exposed id and omitted _id and __v, while the lean object retained _id and __v. Lean returns plain objects rather than hydrated documents, so this application keeps normal documents for responses that depend on the schema's toJSON transform. [Mongoose lean](https://mongoosejs.com/docs/tutorials/lean.html)
-- **Docker logs:** The command below reads the database container logs. The recorded scratch-container excerpt contains connection-ended events, showing the client sessions closing after the shell commands.
-
-~~~powershell
-docker compose logs --tail 20 mongo
-~~~
-
-~~~text
-mongo-1  | {"t":{"$date":"2026-11-30T20:55:51.485+00:00"},"s":"I",  "c":"NETWORK",  "id":22944,   "ctx":"conn9","msg":"Connection ended","attr":{"remote":"127.0.0.1:48162","isLoadBalanced":false,"isProxyUnixSock":false,"isPriority":false,"uuid":{"uuid":{"$uuid":"4088c780-8e59-4a80-9762-2d9e6ee0c188"}},"connectionId":9,"local":"127.0.0.1:27017","connectionCount":2}}
-mongo-1  | {"t":{"$date":"2026-11-30T20:55:51.485+00:00"},"s":"I",  "c":"NETWORK",  "id":22944,   "ctx":"conn8","msg":"Connection ended","attr":{"remote":"127.0.0.1:48150","isLoadBalanced":false,"isProxyUnixSock":false,"isPriority":false,"uuid":{"uuid":{"$uuid":"3594d916-45c5-475a-baa2-9d5fa571db57"}},"connectionId":8,"local":"127.0.0.1:27017","connectionCount":1}}
-mongo-1  | {"t":{"$date":"2026-11-30T20:55:51.485+00:00"},"s":"I",  "c":"NETWORK",  "id":22944,   "ctx":"conn7","msg":"Connection ended","attr":{"remote":"127.0.0.1:48140","isLoadBalanced":false,"isProxyUnixSock":false,"isPriority":false,"uuid":{"uuid":{"$uuid":"1e9a11f9-d3a8-46c9-aa65-d4710662fa40"}},"connectionId":7,"local":"127.0.0.1:27017","connectionCount":0}}
-~~~
-
-## Git workflow
-
-Continue in the existing Lab 9 repository. The assignment9-final tag marks the end of Assignment 9.
-
-~~~powershell
-git rev-list --count assignment9-final..HEAD
-git log --oneline assignment9-final..HEAD
-git ls-files server/.env client/.env
-~~~
-
-The first command must show at least 15 commits, the log must show meaningful progress over time, and the last command should print nothing. The assignment makes both the commit count and visible progress mandatory; verify both before submission.
-
-Commit 1455a81 removes the unused booksStore.js and validate.js files as a dedicated cleanup. The React checks are recorded above. The reasoning explanations must be in your own words.
-
----
-
-<details>
-<summary>Assignment 9 README and historical test evidence</summary>
-
-The material below is retained from Assignment 9. Its numeric IDs, in-memory storage behavior and old test port describe that earlier version.
-
-Assignment 9 - Reading List
-
-## Run the app
-
-Use Node.js 26 LTS. Open two terminals in the project folder.
-
-Server terminal:
-```powershell
-cd server
-npm.cmd ci
-npm.cmd start
 ```
 
-Client terminal:
+### 21. Another user cannot PUT this book
+
 ```powershell
-cd client
-npm.cmd ci
-Copy-Item .env.example .env
-npm.cmd run dev
+curl.exe --include --request PUT "http://127.0.0.1:54296/api/books/6b16cdddf53baa8df8477c35" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
 ```
 
-Open [http://localhost:5173](http://localhost:5173). Keep both terminals running; Ctrl+C stops them.
+request.json: `{}`
 
-Server variables: `PORT=3000` and `CLIENT_ORIGIN=http://localhost:5173`. The client uses `VITE_API_URL=http://localhost:3000` in `client/.env`; restart Vite after changing it. No Vite proxy is used.
-
-## Files
-
-- `server/server.js`: routes, CORS and errors.
-- `server/booksStore.js`: books in memory and statistics.
-- `server/validate.js`: book, id and query checks.
-- `client/src/api/books.js`: Fetch requests.
-- `client/src/components/`: book form, book list, filters and statistics.
-- `client/src/App.jsx` and `main.jsx`: state, page components and React startup.
-- `client/src/index.css`: basic styling; `client/.env.example`: API URL example.
-
-## Testing
-
-`GET /api/crash` is kept to demonstrate an async error. It logs the error and returns 500 with `{ "error": "Something went wrong" }`.
-
-OPTIONS requests appeared in the server log; the curl headers are below. The browser Network-tab capture and wrong-origin console result still need to be recorded.
-
-## Questions
-
-1. **Parameters:** The id identifies one book, like `/api/books/7`. Genre and sort control the list and go in the query string. Putting id in the query string would make the list route also handle single-book requests.
-
-2. **Body parsing:** With `express.json()` below the routes, `req.body` was undefined and POST returned 400 with `Body must be a JSON object`. The parser must run before the routes so they can read the JSON.
-
-3. **One response:** Without `return`, the client got 404, but the handler tried to send another response and logged `ERR_HTTP_HEADERS_SENT`. Using `return` stops the handler after the first response.
-
-4. **PUT and PATCH:** PATCH is useful for changing only a rating and keeping the other fields. PUT fits the edit form because it replaces the whole book. In the book 7 test below, PUT sent the complete book and PATCH changed its rating from 5 to 4.
-
-5. **CORS:** With `CLIENT_ORIGIN=http://localhost:9999`, the server logged the request and returned 200 with the wrong allowed-origin header. The browser console check is still pending; a CORS error is expected because the client runs on port 5173. curl can read the response because it does not enforce browser CORS rules.
-
-6. **Validation:** Someone can use curl to send a request without using the form. The server must check the data again, such as rejecting a rating for an unread book.
-
-7. **State:** Adding a book changed the total from six to seven, but restarting restored six and the added book returned 404. The books live in program memory, so keeping changes would need saved storage.
-
-## Self-study
-
-- [URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams): encodes query values safely; used for search and filters.
-- [localeCompare](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/localeCompare): compares text alphabetically; used to sort titles and authors on an array copy.
-- [Vite variables](https://vite.dev/guide/env-and-mode): the `VITE_` prefix makes a variable available to client code; the API URL is read with `import.meta.env.VITE_API_URL`.
-- [Express responses](https://expressjs.com/en/5x/api/response/): `res.status(204).end()` sends no body; the Fetch helper skips JSON parsing for 204.
-- [AbortController](https://developer.mozilla.org/en-US/docs/Web/API/AbortController): cleanup aborts old Fetch requests; checking the signal stops their results and cancellation errors from changing the page.
-
-## Challenges
-
-The main challenges were checking read status and rating together in PATCH, and keeping unrated books last in both sort directions. Old search requests also had to be cancelled so they could not replace newer results.
-
-## Curl results
-
-Recorded with Node.js 26.13.1 on 24 November 2026. These Git Bash commands used test port 64618; change it to 3000 when running them normally. The full response headers and bodies are kept below.
-
-```text
-# 1. Statistics before a change
-$ curl.exe --include --silent --show-error http://localhost:64618/api/stats
-HTTP/1.1 200 OK
+```http
+HTTP/1.1 404 Not Found
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 127
-ETag: W/"7f-mL6daAkHNonMCKN4oSWDtLCg+To"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
+Content-Length: 26
+ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"total":6,"read":4,"unread":2,"averageRating":4.5,"byGenre":{"fiction":2,"fantasy":1,"science":1,"history":1,"non-fiction":1}}
+{"error":"Book not found"}
+```
 
-# 2. Combined genre, read, and sort query
-$ curl.exe --include --silent --show-error "http://localhost:64618/api/books?genre=fiction&read=true&sort=title"
-HTTP/1.1 200 OK
+### 22. Another user cannot PATCH this book
+
+```powershell
+curl.exe --include --request PATCH "http://127.0.0.1:54296/api/books/6b16cdddf53baa8df8477c35" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{}`
+
+```http
+HTTP/1.1 404 Not Found
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 246
-ETag: W/"f6-9K+4V5rLW+f7E55KHqjTFrymjAk"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
+Content-Length: 26
+ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-[{"id":6,"title":"The Dispossessed","author":"Ursula K. Le Guin","year":1974,"genre":"fiction","read":true,"rating":5},{"id":1,"title":"The Left Hand of Darkness","author":"Ursula K. Le Guin","year":1969,"genre":"fiction","read":true,"rating":5}]
+{"error":"Book not found"}
+```
 
-# 3. One book
-$ curl.exe --include --silent --show-error http://localhost:64618/api/books/1
-HTTP/1.1 200 OK
+### 23. Another user cannot DELETE this book
+
+```powershell
+curl.exe --include --request DELETE "http://127.0.0.1:54296/api/books/6b16cdddf53baa8df8477c35" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 404 Not Found
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 126
-ETag: W/"7e-FKb/RrXcFP+az5pnkH4h5uwbel8"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
+Content-Length: 26
+ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"id":1,"title":"The Left Hand of Darkness","author":"Ursula K. Le Guin","year":1969,"genre":"fiction","read":true,"rating":5}
+{"error":"Book not found"}
+```
 
-# 4. Create a book (Location header)
-$ curl.exe --include --silent --show-error --request POST --header "Content-Type: application/json" --data-raw '{"title":"Dune","author":"Frank Herbert","year":1965,"genre":"science"}' http://localhost:64618/api/books
+### 24. Admin cannot read someone else's book
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/books/6b16cdddf53baa8df8477c35" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 26
+ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Book not found"}
+```
+
+### 25. Book ignores an owner supplied in the body
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/books" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"title":"Private test book","author":"6b16cdddf53baa8df8477c32","year":2026,"owner":"6b16cdddf53baa8df8477c2f","tags":["TEST"]}`
+
+```http
 HTTP/1.1 201 Created
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Location: /api/books/7
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Location: /api/books/6b16cde5990896ea887b834c
 Content-Type: application/json; charset=utf-8
-Content-Length: 105
-ETag: W/"69-8kXkNrMjj3kKhlLq+1Mlo3M1GZU"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
+Content-Length: 311
+ETag: W/"137-EnmyY6V1m2onEGBb4hwITYBYMkQ"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"id":7,"title":"Dune","author":"Frank Herbert","year":1965,"genre":"science","read":false,"rating":null}
+{"owner":"6b16cdddf53baa8df8477c30","title":"Private test book","author":{"name":"George Orwell","id":"6b16cdddf53baa8df8477c32"},"year":2026,"genre":"other","read":false,"rating":null,"tags":["test"],"createdAt":"2026-12-07T15:16:53.912Z","updatedAt":"2026-12-07T15:16:53.912Z","id":"6b16cde5990896ea887b834c"}
+```
 
-# 5. Statistics after creation
-$ curl.exe --include --silent --show-error http://localhost:64618/api/stats
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Content-Type: application/json; charset=utf-8
-Content-Length: 127
-ETag: W/"7f-XxMvW7YEDxNAQklYdEa2HaAdPNY"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+### 26. Same owner duplicate is rejected
 
-{"total":7,"read":4,"unread":3,"averageRating":4.5,"byGenre":{"fiction":2,"fantasy":1,"science":2,"history":1,"non-fiction":1}}
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/books" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
 
-# 6. Invalid year
-$ curl.exe --include --silent --show-error --request POST --header "Content-Type: application/json" --data-raw '{"title":"Invalid year","author":"Test author","year":999,"genre":"other"}' http://localhost:64618/api/books
-HTTP/1.1 400 Bad Request
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Content-Type: application/json; charset=utf-8
-Content-Length: 57
-ETag: W/"39-2hxkQVGUygT77eAZY8u2BQSh9Ts"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+request.json: `{"title":"PRIVATE TEST BOOK","author":"6b16cdddf53baa8df8477c32","year":2026}`
 
-{"error":"year must be an integer between 1000 and 2026"}
-
-# 7. Repeated query parameter
-$ curl.exe --include --silent --show-error "http://localhost:64618/api/books?genre=fiction&genre=history"
-HTTP/1.1 400 Bad Request
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Content-Type: application/json; charset=utf-8
-Content-Length: 54
-ETag: W/"36-IZzciCoGJsoVLecxPqow1HazVJM"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"error":"Query parameter genre must not be repeated"}
-
-# 8. Missing resource
-$ curl.exe --include --silent --show-error http://localhost:64618/api/books/99999
-HTTP/1.1 404 Not Found
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Content-Type: application/json; charset=utf-8
-Content-Length: 26
-ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"error":"Book not found"}
-
-# 9. Duplicate title and author
-$ curl.exe --include --silent --show-error --request POST --header "Content-Type: application/json" --data-raw '{"title":" dune ","author":"FRANK HERBERT","year":1965,"genre":"science"}' http://localhost:64618/api/books
+```http
 HTTP/1.1 409 Conflict
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 60
-ETag: W/"3c-YJy0XpDp5agPe/8cl8QkvyagI8A"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
+Content-Length: 53
+ETag: W/"35-U5N6jK++59fV+OHV/tk2IbHs7BU"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"A book with this title and author already exists"}
+{"error":"A record with these values already exists"}
+```
 
-# 10. PUT replaces book 7 with a complete body
-$ curl.exe --include --silent --show-error --request PUT --header "Content-Type: application/json" --data-raw '{"title":"Dune (replacement)","author":"Frank Herbert","year":1965,"genre":"fiction","read":true,"rating":5}' http://localhost:64618/api/books/7
+### 27. Different owner can use the same title and author
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/books" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"title":"Private test book","author":"6b16cdddf53baa8df8477c32","year":2026}`
+
+```http
+HTTP/1.1 201 Created
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Location: /api/books/6b16cde5990896ea887b834e
+Content-Type: application/json; charset=utf-8
+Content-Length: 305
+ETag: W/"131-qxwE98Y9zvT+2/wrpZvoNOUQDtg"
+Date: Mon, 07 Dec 2026 15:16:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"owner":"6b16cdddf53baa8df8477c2f","title":"Private test book","author":{"name":"George Orwell","id":"6b16cdddf53baa8df8477c32"},"year":2026,"genre":"other","read":false,"rating":null,"tags":[],"createdAt":"2026-12-07T15:16:53.991Z","updatedAt":"2026-12-07T15:16:53.991Z","id":"6b16cde5990896ea887b834e"}
+```
+
+### 28. PUT cannot transfer ownership
+
+```powershell
+curl.exe --include --request PUT "http://127.0.0.1:54296/api/books/6b16cde5990896ea887b834c" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"title":"Replaced book","author":"6b16cdddf53baa8df8477c34","year":2025,"owner":"6b16cdddf53baa8df8477c2f"}`
+
+```http
 HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 115
-ETag: W/"73-5SBtbA0E7JUVYxpV7xxSji30rJc"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
+Content-Length: 304
+ETag: W/"130-/kZVDoDGyHWqOczjmYrDKseBUnM"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"id":7,"title":"Dune (replacement)","author":"Frank Herbert","year":1965,"genre":"fiction","read":true,"rating":5}
+{"owner":"6b16cdddf53baa8df8477c30","title":"Replaced book","author":{"name":"J. R. R. Tolkien","id":"6b16cdddf53baa8df8477c34"},"year":2025,"genre":"other","read":false,"rating":null,"tags":[],"createdAt":"2026-12-07T15:16:53.912Z","updatedAt":"2026-12-07T15:16:54.037Z","id":"6b16cde5990896ea887b834c"}
+```
 
-# 11. PATCH changes only rating on the same book 7
-$ curl.exe --include --silent --show-error --request PATCH --header "Content-Type: application/json" --data-raw '{"rating":4}' http://localhost:64618/api/books/7
+### 29. PATCH preserves owner and updates tags
+
+```powershell
+curl.exe --include --request PATCH "http://127.0.0.1:54296/api/books/6b16cde5990896ea887b834c" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"owner":"6b16cdddf53baa8df8477c2f","tags":["Updated"],"read":true,"rating":5}`
+
+```http
 HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 115
-ETag: W/"73-TwI6IXMLIGONO6mSUl93lnYMpYc"
-Date: Tue, 24 Nov 2026 10:18:50 GMT
+Content-Length: 309
+ETag: W/"135-z10EkIkrfEg9ky+PVEKRm3WmeS4"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"id":7,"title":"Dune (replacement)","author":"Frank Herbert","year":1965,"genre":"fiction","read":true,"rating":4}
+{"owner":"6b16cdddf53baa8df8477c30","title":"Replaced book","author":{"name":"J. R. R. Tolkien","id":"6b16cdddf53baa8df8477c34"},"year":2025,"genre":"other","read":true,"rating":5,"tags":["updated"],"createdAt":"2026-12-07T15:16:53.912Z","updatedAt":"2026-12-07T15:16:54.086Z","id":"6b16cde5990896ea887b834c"}
+```
 
-# 12. Delete book 7 with no response body
-$ curl.exe --include --silent --show-error --request DELETE http://localhost:64618/api/books/7
+### 30. Normal user cannot delete shared authors
+
+```powershell
+curl.exe --include --request DELETE "http://127.0.0.1:54296/api/authors/6b16cdddf53baa8df8477c32" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 403 Forbidden
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 41
+ETag: W/"29-ggeyS0112wjoG6AaIc31KQpcR/Y"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Administrator access required"}
+```
+
+### 31. Normal user cannot edit shared authors
+
+```powershell
+curl.exe --include --request PATCH "http://127.0.0.1:54296/api/authors/6b16cdddf53baa8df8477c32" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"name":"Forbidden"}`
+
+```http
+HTTP/1.1 403 Forbidden
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 41
+ETag: W/"29-ggeyS0112wjoG6AaIc31KQpcR/Y"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Administrator access required"}
+```
+
+### 32. Admin still cannot delete a referenced author
+
+```powershell
+curl.exe --include --request DELETE "http://127.0.0.1:54296/api/authors/6b16cdddf53baa8df8477c32" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 409 Conflict
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 55
+ETag: W/"37-D353Pe7P6Ls2vHxJ8x42via4/yc"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Cannot delete an author who still has books"}
+```
+
+### 33. A normal user may add an author
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/authors" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"name":"Temporary author"}`
+
+```http
+HTTP/1.1 201 Created
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Location: /api/authors/6b16cde6990896ea887b8350
+Content-Type: application/json; charset=utf-8
+Content-Length: 137
+ETag: W/"89-uvcXcZvVnuyhYZ/37iiAC4PGEz0"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"name":"Temporary author","createdAt":"2026-12-07T15:16:54.248Z","updatedAt":"2026-12-07T15:16:54.248Z","id":"6b16cde6990896ea887b8350"}
+```
+
+### 34. Admin edits an author
+
+```powershell
+curl.exe --include --request PATCH "http://127.0.0.1:54296/api/authors/6b16cde6990896ea887b8350" --header "Authorization: Bearer <TEST_TOKEN>" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{"name":"Updated author"}`
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 135
+ETag: W/"87-eQW1r6QMRPH0vrmJ5EDfPONzo9E"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"name":"Updated author","createdAt":"2026-12-07T15:16:54.248Z","updatedAt":"2026-12-07T15:16:54.290Z","id":"6b16cde6990896ea887b8350"}
+```
+
+### 35. Admin deletes an unreferenced author
+
+```powershell
+curl.exe --include --request DELETE "http://127.0.0.1:54296/api/authors/6b16cde6990896ea887b8350" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
 HTTP/1.1 204 No Content
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Date: Tue, 24 Nov 2026 10:18:50 GMT
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+```
+
+### 36. Alice statistics
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/stats" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 97
+ETag: W/"61-17t4Y6mjXDxxPodybHxAo9u69W4"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-# 13. Delete book 7 again
-$ curl.exe --include --silent --show-error --request DELETE http://localhost:64618/api/books/7
+{"total":6,"read":2,"unread":4,"averageRating":4.5,"byGenre":{"fiction":4,"science":1,"other":1}}
+```
+
+### 37. Bob statistics
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/stats" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 95
+ETag: W/"5f-Vz8TmHeJ/12dKo2YmmFP19NbwQA"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"total":4,"read":1,"unread":3,"averageRating":5,"byGenre":{"other":1,"fantasy":2,"science":1}}
+```
+
+### 38. Pagination and filters still work
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/books?genre=fiction&limit=1&page=1&sort=title" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+X-Total-Count: 4
+Content-Type: application/json; charset=utf-8
+Content-Length: 313
+ETag: W/"139-zCJYy1HzoNlHXhu1yxL1dKlyNvo"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+[{"owner":"6b16cdddf53baa8df8477c2f","title":"1984","author":{"name":"George Orwell","id":"6b16cdddf53baa8df8477c32"},"year":1949,"genre":"fiction","read":true,"rating":4,"tags":["dystopia","politics"],"createdAt":"2026-12-07T15:16:45.800Z","updatedAt":"2026-12-07T15:16:45.800Z","id":"6b16cdddf53baa8df8477c37"}]
+```
+
+### 39. ID middleware rejects malformed ids
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/books/invalid" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 31
+ETag: W/"1f-QkyXefXocS+cp32sQlLNSExLijE"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Invalid resource id"}
+```
+
+### 40. Unknown API route
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/unknown"
+```
+
+```http
 HTTP/1.1 404 Not Found
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Type: application/json; charset=utf-8
-Content-Length: 26
-ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
-Date: Tue, 24 Nov 2026 10:18:51 GMT
+Content-Length: 21
+ETag: W/"15-bm7tJgu8FHlq5QU+Y6gDxOGPfRc"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"Book not found"}
+{"error":"Not found"}
+```
 
-# 14. OPTIONS preflight
-$ curl.exe --include --silent --show-error --request OPTIONS --header "Origin: http://localhost:5173" --header "Access-Control-Request-Method: PATCH" --header "Access-Control-Request-Headers: content-type" http://localhost:64618/api/books/1
+### 41. Prefix protection applies to future routes
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/books/future/route"
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+### 42. Malformed JSON is still JSON
+
+```powershell
+curl.exe --include --request POST "http://127.0.0.1:54296/api/auth/login" --header "Content-Type: application/json" --data-binary @request.json
+```
+
+request.json: `{broken`
+
+```http
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 31
+ETag: W/"1f-mmbNKNr5+JE5unTdzNmIUtedyt8"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Malformed JSON body"}
+```
+
+### 43. CORS preflight does not need a token
+
+```powershell
+curl.exe --include --request OPTIONS "http://127.0.0.1:54296/api/books" --header "Origin: http://localhost:5173" --header "Access-Control-Request-Method: GET" --header "Access-Control-Request-Headers: authorization"
+```
+
+```http
 HTTP/1.1 204 No Content
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin, Access-Control-Request-Headers
 Access-Control-Allow-Methods: GET,HEAD,PUT,PATCH,POST,DELETE
-Access-Control-Allow-Headers: content-type
+Access-Control-Allow-Headers: authorization
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
 Content-Length: 0
-Date: Tue, 24 Nov 2026 10:18:51 GMT
+Date: Mon, 07 Dec 2026 15:16:54 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 ```
 
-</details>
+### 44. Authentication database failure is a 500
 
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/me" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 500 Internal Server Error
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 32
+ETag: W/"20-cI8B1wZuBEyTE5ClDvphKZx7wd0"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Something went wrong"}
+```
+
+### 45. Token user no longer exists
+
+```powershell
+curl.exe --include --request GET "http://127.0.0.1:54296/api/me" --header "Authorization: Bearer <TEST_TOKEN>"
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:16:54 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+
+## MongoDB evidence
+
+Captured inside the running Compose MongoDB container on 7 December 2026. The bcrypt hash value is redacted.
+
+### db.users.findOne()
+
+```powershell
+docker exec assignment11-mongo-1 mongosh readinglist --quiet --eval "db.users.findOne()"
+```
+
+```text
+{
+  _id: ObjectId('6b16cddbede3d0c2ffe7ca14'),
+  email: 'bob@example.com',
+  passwordHash: '<bcrypt cost-12 hash redacted>',
+  role: 'user',
+  createdAt: ISODate('2026-12-07T15:16:43.007Z'),
+  updatedAt: ISODate('2026-12-07T15:16:43.007Z'),
+  __v: 0
+}
+```
+
+### db.books.findOne()
+
+```powershell
+docker exec assignment11-mongo-1 mongosh readinglist --quiet --eval "db.books.findOne()"
+```
+
+```text
+{
+  _id: ObjectId('6b16cddbede3d0c2ffe7ca1c'),
+  owner: ObjectId('6b16cddbede3d0c2ffe7ca13'),
+  title: 'Animal Farm',
+  author: ObjectId('6b16cddbede3d0c2ffe7ca16'),
+  year: 1945,
+  genre: 'fiction',
+  read: false,
+  rating: null,
+  tags: [],
+  createdAt: ISODate('2026-12-07T15:16:43.270Z'),
+  updatedAt: ISODate('2026-12-07T15:16:43.270Z'),
+  __v: 0
+}
+```
+
+Users store normalized email, passwordHash, role, IDs and timestamps; no plaintext password is present. Book owner and author are ObjectId references. Populating author names affects the API representation, not how references are stored.
+
+For a fresh clone started with `docker compose up -d`, the equivalent commands are:
+
+```powershell
+docker compose exec mongo mongosh readinglist --quiet --eval "db.users.findOne()"
+docker compose exec mongo mongosh readinglist --quiet --eval "db.books.findOne()"
+```
+
+The recorded commands used the name of the already-running local Compose container.
+
+
+## Browser and middleware experiments
+
+### Logout token replay
+
+After logging out in the original React client, curl replayed a token that had been issued beforehand. The API still accepted it:
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Type: application/json; charset=utf-8
+Content-Length: 166
+ETag: W/"a6-eG8czspYiCBknBjNYFfcm6Mmrxo"
+Date: Mon, 07 Dec 2026 15:28:16 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"email":"browser-user-check@example.com","role":"user","createdAt":"2026-12-07T15:25:49.751Z","updatedAt":"2026-12-07T15:25:49.751Z","id":"6b16cffd23fc96655119adb2"}
+```
+
+### Incorrect middleware order
+
+Temporary experiment code outside the repository placed requireAuth before cors. The browser displayed Failed to fetch and its console recorded CORS order experiment: Failed to fetch. OPTIONS was the first request to fail; the server recorded OPTIONS /api/books 401. A matching curl preflight captured these headers:
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 15:28:16 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+The response has no Access-Control-Allow-Origin header, so the browser blocked the GET before it could be sent. The temporary server used ports 3002 and 3003; the real API kept the correct order throughout.
+
+### Correct preflight
+
+The original client runs on port 5173 and sends Authorization to the API on port 3000. The preflight has Origin, Access-Control-Request-Method: GET and Access-Control-Request-Headers: authorization; it does not carry a bearer token. The working API returned:
+
+```http
+HTTP/1.1 204 No Content
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin, Access-Control-Request-Headers
+Access-Control-Allow-Methods: GET,HEAD,PUT,PATCH,POST,DELETE
+Access-Control-Allow-Headers: authorization
+Access-Control-Expose-Headers: X-Total-Count,WWW-Authenticate
+Content-Length: 0
+Date: Mon, 07 Dec 2026 15:28:16 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+```
+
+During the browser checks, the API logged OPTIONS followed by GET for books, authors, statistics and /api/me. In the browser Network tab, select the OPTIONS request and inspect the allow-origin, allow-methods and allow-headers values above. The browser was able to send the authenticated request after this preflight.
+
+### Client observations
+
+- An unauthenticated visit to /books?check=original redirected to /login. Registration returned to the complete requested URL.
+- A fresh user saw an empty private shelf and no author edit/delete buttons.
+- Reload kept the session, and /api/me revalidated it before the books loaded.
+- Adding a book displayed the server-confirmed result, populated author name, lowercase browser/test tags and updated statistics.
+- The administrator saw author edit/delete buttons. Adding a temporary author and changing its name with Save author succeeded; Author updated appeared. This also verified the repaired updateAuthor export at runtime.
+- A wrong login displayed Authentication required from the server. Submit controls were disabled while waiting.
+- A temporary three-second token expired; reload redirected to login and displayed Your session has expired. Please log in again. The normal one-hour process setting was restored afterward; the private .env file was not changed.
+- No console errors occurred in the successful registration, book creation or author editing flows.
+- The temporary browser accounts, book and author were removed. The application database contains the required 3 seeded accounts, 8 books and 4 authors.
