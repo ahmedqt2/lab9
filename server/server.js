@@ -1,10 +1,26 @@
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
+import bcrypt from 'bcrypt';
+import jwt from 'jsonwebtoken';
+import { randomBytes } from 'node:crypto';
+
 import { Author } from './models/Author.js';
 import { Book } from './models/Book.js';
-import { handleDatabaseError } from './dbErrors.js';
+import { User, emailPattern } from './models/User.js';
 
+import { handleDatabaseError } from './dbErrors.js';
+import { passwordError } from './passwords.js';
+import { readConfig } from './config.js';
+
+import {
+  requireAuth,
+  requireRole,
+  unauthorized
+} from './middleware/auth.js';
+
+import { requestLogger } from './middleware/requestLogger.js';
+import { validateId } from './middleware/validateId.js';
 export const app = express();
 app.use((req, res, next) => {
   console.log(`${req.method} ${req.originalUrl}`);
