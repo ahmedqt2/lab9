@@ -21,6 +21,19 @@ import {
 
 import { requestLogger } from './middleware/requestLogger.js';
 import { validateId } from './middleware/validateId.js';
+let config;
+
+try {
+  config = readConfig();
+} catch (error) {
+  console.error('Configuration error:', error.message);
+  process.exit(1);
+}
+
+const dummyHash = await bcrypt.hash(
+  randomBytes(24).toString('hex'),
+  12
+);
 export const app = express();
 app.use((req, res, next) => {
   console.log(`${req.method} ${req.originalUrl}`);
