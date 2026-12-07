@@ -4,46 +4,76 @@ import mongoose from 'mongoose';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { randomBytes } from 'node:crypto';
-
 import { Author } from './models/Author.js';
 import { Book } from './models/Book.js';
 import { User, emailPattern } from './models/User.js';
-
 import { handleDatabaseError } from './dbErrors.js';
 import { passwordError } from './passwords.js';
 import { readConfig } from './config.js';
-
-import {
-  requireAuth,
-  requireRole,
-  unauthorized
-} from './middleware/auth.js';
-
+import { requireAuth, requireRole, unauthorized } from './middleware/auth.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { validateId } from './middleware/validateId.js';
-let config;
 
+let config;
 try {
   config = readConfig();
+  jwt.sign({ role: 'user' }, config.secret, { algorithm: 'HS256', expiresIn: config.expiresIn });
 } catch (error) {
   console.error('Configuration error:', error.message);
   process.exit(1);
 }
+const dummyHash = await bcrypt.hash(randomBytes(24).toString('hex'), 12);
 
-const dummyHash = await bcrypt.hash(
-  randomBytes(24).toString('hex'),
-  12
-);
 export const app = express();
-app.use((req, res, next) => {
-  console.log(`${req.method} ${req.originalUrl}`);
-  next();
-});
+app.use(requestLogger);
 app.use(cors({
-  origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
-  exposedHeaders: ['X-Total-Count']
+  origin: config.clientOrigin,
+  exposedHeaders: ['X-Total-Count', 'WWW-Authenticate']
 }));
 app.use(express.json());
+
+app.post('/api/auth/register', async (req, res, next) => {
+  const { email, password } = req.body || {};
+  if (typeof email !== 'string' || !emailPattern.test(email.trim())) {
+    return res.status(400).json({ error: 'A valid email is required' });
+  }
+  const invalidPassword = passwordError(password);
+  if (invalidPassword) return res.status(400).json({ error: invalidPassword });
+  try {
+    const passwordHash = await bcrypt.hash(password, 12);
+    // Whitelist fields: role and owner supplied by the client are ignored.
+    const user = await User.create({ email, passwordHash, role: 'user' });
+    return res.status(201).json(user);
+  } catch (error) {
+    return handleDatabaseError(error, res, next);
+  }
+});
+
+app.post('/api/auth/login', async (req, res, next) => {
+  const { email, password } = req.body || {};
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Email and password must be strings' });
+  }
+  if (Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'Password must contain at most 72 UTF-8 bytes' });
+  }
+  try {
+    const user = await User.findOne({ email: email.trim().toLowerCase() }).select('+passwordHash');
+    const matches = await bcrypt.compare(password, user?.passwordHash || dummyHash);
+    if (!user || !matches) return unauthorized(res);
+    const token = jwt.sign({ role: user.role }, config.secret, {
+      algorithm: 'HS256', subject: user.id, expiresIn: config.expiresIn,
+    });
+    return res.json({ token, user });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Prefix protection also covers routes added to these resources later.
+app.use(['/api/books', '/api/authors', '/api/stats', '/api/me', '/api/crash'], requireAuth);
+app.param('id', validateId);
+app.get('/api/me', (req, res) => res.json(req.user));
 app.get('/api/authors', async (req, res, next) => {
   try {
     const authors = await Author.find().sort({ name: 1 });
@@ -54,9 +84,6 @@ app.get('/api/authors', async (req, res, next) => {
 });
 
 app.get('/api/authors/:id', async (req, res, next) => {
-  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid author id' });
-  }
   try {
     const author = await Author.findById(req.params.id);
 
@@ -85,10 +112,7 @@ app.post('/api/authors', async (req, res, next) => {
     return handleDatabaseError(error, res, next);
   }
 });
-app.patch('/api/authors/:id', async (req, res, next) => {
-  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid author id' });
-  }
+app.patch('/api/authors/:id', requireRole('admin'), async (req, res, next) => {
 
   try {
     const author = await Author.findById(req.params.id);
@@ -108,10 +132,7 @@ app.patch('/api/authors/:id', async (req, res, next) => {
     return handleDatabaseError(error, res, next);
   }
 });
-app.delete('/api/authors/:id', async (req, res, next) => {
-  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid author id' });
-  }
+app.delete('/api/authors/:id', requireRole('admin'), async (req, res, next) => {
 
   try {
     const author = await Author.findById(req.params.id);
@@ -148,7 +169,7 @@ app.get('/api/books', async (req, res, next) => {
     }
   }
 
-  const filter = {};
+  const filter = { owner: req.user._id };
   const genre = params.get('genre');
   const read = params.get('read');
   const author = params.get('author');
@@ -239,12 +260,9 @@ app.get('/api/books', async (req, res, next) => {
 });
 
 app.get('/api/books/:id', async (req, res, next) => {
-  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid book id' });
-  }
 
   try {
-    const book = await Book.findById(req.params.id)
+    const book = await Book.findOne({ _id: req.params.id, owner: req.user._id })
       .populate('author', 'name');
 
     if (!book) {
@@ -258,7 +276,7 @@ app.get('/api/books/:id', async (req, res, next) => {
 });
 app.get('/api/stats', async (req, res, next) => {
   try {
-    const books = await Book.find().select('genre read rating');
+    const books = await Book.find({ owner: req.user._id }).select('genre read rating');
     const rated = books.filter((book) => book.rating !== null);
     const read = books.filter((book) => book.read).length;
     const byGenre = {};
@@ -299,6 +317,7 @@ app.post('/api/books', async (req, res, next) => {
     }
 
     const book = await Book.create({
+      owner: req.user._id,
       title: body.title,
       author: body.author,
       year: body.year,
@@ -319,20 +338,18 @@ app.post('/api/books', async (req, res, next) => {
   }
 });
 app.put('/api/books/:id', async (req, res, next) => {
-  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid book id' });
-  }
 
   const body = req.body || {};
 
   try {
-    const book = await Book.findById(req.params.id);
+    const book = await Book.findOne({ _id: req.params.id, owner: req.user._id });
 
     if (!book) {
       return res.status(404).json({ error: 'Book not found' });
     }
 
     const replacement = new Book({
+      owner: req.user._id,
       title: body.title,
       author: body.author,
       year: body.year,
@@ -369,14 +386,11 @@ app.put('/api/books/:id', async (req, res, next) => {
   }
 });
 app.patch('/api/books/:id', async (req, res, next) => {
-  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid book id' });
-  }
 
   const body = req.body || {};
 
   try {
-    const book = await Book.findById(req.params.id);
+    const book = await Book.findOne({ _id: req.params.id, owner: req.user._id });
 
     if (!book) {
       return res.status(404).json({ error: 'Book not found' });
@@ -413,12 +427,9 @@ app.patch('/api/books/:id', async (req, res, next) => {
   }
 });
 app.delete('/api/books/:id', async (req, res, next) => {
-  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid book id' });
-  }
 
   try {
-    const book = await Book.findByIdAndDelete(req.params.id);
+    const book = await Book.findOneAndDelete({ _id: req.params.id, owner: req.user._id });
 
     if (!book) {
       return res.status(404).json({ error: 'Book not found' });
@@ -444,31 +455,31 @@ app.use(async (req, res) => {
 
 // Four arguments let Express distinguish this from normal middleware.
 app.use((error, req, res, next) => {
-  console.error(error);
   if (res.headersSent) return next(error);
   if (error.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'Malformed JSON body' });
   }
+  // Do not log error bodies, query values, passwords, hashes or bearer tokens.
+  console.error('Request failed:', error.name);
   return res.status(500).json({ error: 'Something went wrong' });
 });
 
-const port = process.env.PORT || 3000;
-
 try {
   await mongoose.connect(
-    process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist',
+    config.mongoUri,
     { serverSelectionTimeoutMS: 5000 }
   );
 
   await Author.init();
   await Book.init();
+  await User.init();
 
   console.log('Connected to MongoDB');
 } catch (error) {
   console.error('Database initialization failed:', error.message);
   process.exit(1);
 }
-export const server = app.listen(port, (error) => {
+export const server = app.listen(config.port, '127.0.0.1', (error) => {
   if (error) {
     console.error('Server failed to start:', error.message);
     process.exit(1);
