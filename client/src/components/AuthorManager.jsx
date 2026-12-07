@@ -1,25 +1,29 @@
 import { useState } from 'react';
 import ErrorMessage from './ErrorMessage.jsx';
 
-export default function AuthorManager({ authors, loading, error, busy, onAdd, onDelete, onRetry }) {
+export default function AuthorManager({ authors, loading, error, busy, canManage, onAdd, onUpdate, onDelete, onRetry }) {
   const [name, setName] = useState('');
   const [born, setBorn] = useState('');
+  const [editingId, setEditingId] = useState(null);
+
+  function reset() { setEditingId(null); setName(''); setBorn(''); }
 
   async function submit(event) {
     event.preventDefault();
-    const ok = await onAdd({
+    const body = {
       name,
       ...(born === '' ? {} : { born: Number(born) }),
-    });
+    };
+    const ok = editingId ? await onUpdate(editingId, body) : await onAdd(body);
     if (ok) {
-      setName('');
-      setBorn('');
+      reset();
     }
   }
 
   return (
     <section className="form-panel" aria-labelledby="authors-heading">
       <h2 id="authors-heading">Authors</h2>
+      <p>Shared by everyone.{!canManage && ' Administrators can edit or delete authors.'}</p>
       <form onSubmit={submit}>
         <fieldset disabled={busy}>
           <label htmlFor="author-name">Author name</label>
@@ -28,7 +32,8 @@ export default function AuthorManager({ authors, loading, error, busy, onAdd, on
           <label htmlFor="author-born">Birth year (optional)</label>
           <input id="author-born" type="number" min="1000" max={new Date().getFullYear()}
             step="1" value={born} onChange={(event) => setBorn(event.target.value)} />
-          <button type="submit">{busy ? 'Saving...' : 'Add author'}</button>
+          <button type="submit">{busy ? 'Saving...' : editingId ? 'Save author' : 'Add author'}</button>
+          {editingId && <button type="button" className="quiet" onClick={reset}>Cancel author edit</button>}
         </fieldset>
       </form>
       <ErrorMessage error={error} onRetry={onRetry} />
@@ -38,10 +43,15 @@ export default function AuthorManager({ authors, loading, error, busy, onAdd, on
         {authors.map((author) => (
           <li key={author.id}>
             <span>{author.name}{author.born ? ' (' + author.born + ')' : ''}</span>
+            {canManage && <div className="author-actions">
+            <button type="button" className="quiet" disabled={busy || loading}
+              aria-label={'Edit author ' + author.name} onClick={() => {
+                setEditingId(author.id); setName(author.name); setBorn(author.born ?? '');
+              }}>Edit</button>
             <button type="button" className="quiet danger" disabled={busy || loading}
               aria-label={'Delete author ' + author.name} onClick={() => onDelete(author)}>
               Delete
-            </button>
+            </button></div>}
           </li>
         ))}
       </ul>
